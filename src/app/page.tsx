@@ -19,6 +19,7 @@ import {
   ArrowUpRight,
   Clock3,
   CheckCircle2,
+  Activity,
 } from "lucide-react";
 
 type EnrollmentTerm = {
@@ -32,6 +33,16 @@ type ChartItem = {
   value: number;
 };
 
+type AdminActivity = {
+  ActivityID: number;
+  AdminName: string;
+  Action: string;
+  EntityType: string;
+  RecordID: string | null;
+  Description: string;
+  CreatedAt: string;
+};
+
 export default function Dashboard() {
   const [statistics, setStatistics] = useState({
     students: 0,
@@ -41,10 +52,15 @@ export default function Dashboard() {
   });
 
   const [monthlyEnrollments, setMonthlyEnrollments] = useState<ChartItem[]>([]);
+  const [activities, setActivities] = useState<AdminActivity[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activityLoading, setActivityLoading] = useState(true);
   const [error, setError] = useState("");
+  const [activityError, setActivityError] = useState("");
 
   useEffect(() => {
+    let mounted = true;
+
     async function fetchDashboardData() {
       try {
         setLoading(true);
@@ -74,6 +90,8 @@ export default function Dashboard() {
         if (failedResult?.error) {
           throw failedResult.error;
         }
+
+        if (!mounted) return;
 
         setStatistics({
           students: studentResult.count ?? 0,
@@ -128,25 +146,70 @@ export default function Dashboard() {
 
         const chartData = Array.from(termMap.entries())
           .map(([label, value]) => ({ label, value }))
-          .sort((a, b) => a.label.localeCompare(b.label, undefined, {
-            numeric: true,
-          }))
+          .sort((a, b) =>
+            a.label.localeCompare(b.label, undefined, {
+              numeric: true,
+            })
+          )
           .slice(-7);
 
-        setMonthlyEnrollments(chartData);
+        if (mounted) {
+          setMonthlyEnrollments(chartData);
+        }
       } catch (err) {
         console.error("Dashboard loading error:", err);
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to load dashboard data."
-        );
+
+        if (mounted) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load dashboard data."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
+      }
+    }
+
+    async function fetchRecentActivities() {
+      try {
+        setActivityLoading(true);
+        setActivityError("");
+
+        const { data, error } = await supabase
+          .from("AdminActivity")
+          .select(
+            "ActivityID, AdminName, Action, EntityType, RecordID, Description, CreatedAt"
+          )
+          .order("CreatedAt", { ascending: false })
+          .limit(5);
+
+        if (error) throw error;
+
+        if (mounted) {
+          setActivities((data ?? []) as AdminActivity[]);
+        }
+      } catch (err) {
+        console.error("Recent activities loading error:", err);
+
+        if (mounted) {
+          setActivityError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load recent activities."
+          );
+        }
+      } finally {
+        if (mounted) setActivityLoading(false);
       }
     }
 
     fetchDashboardData();
+    fetchRecentActivities();
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const statisticsCards = [
@@ -221,6 +284,20 @@ export default function Dashboard() {
       icon: FileUp,
     },
   ];
+
+  function formatActivityTime(value: string) {
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) return "Unknown time";
+
+    return date.toLocaleString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
 
   return (
     <AppShell title="Dashboard">
@@ -359,7 +436,7 @@ export default function Dashboard() {
           <div className="panel-heading activity-heading">
             <div>
               <h3>Recent Activity</h3>
-              <p>Activity tracking is not currently available</p>
+              <p>Latest activities performed by administrators</p>
             </div>
 
             <Link href="/students" className="view-all-link">
@@ -368,23 +445,60 @@ export default function Dashboard() {
           </div>
 
           <div className="activity-list">
-            <div className="activity-item">
-              <div className="activity-icon">
-                <CheckCircle2 size={17} />
+            {activityLoading ? (
+              <div className="activity-item">
+                <div className="activity-icon">
+                  <Clock3 size={17} />
+                </div>
+                <div className="activity-details">
+                  <strong>Loading activities...</strong>
+                  <span>Please wait while we retrieve recent activities.</span>
+                </div>
               </div>
+            ) : activityError ? (
+              <div className="activity-item">
+                <div className="activity-icon">
+                  <Activity size={17} />
+                </div>
+                <div className="activity-details">
+                  <strong>Unable to load activities</strong>
+                  <span>{activityError}</span>
+                </div>
+              </div>
+            ) : activities.length === 0 ? (
+              <div className="activity-item">
+                <div className="activity-icon">
+                  <Activity size={17} />
+                </div>
+                <div className="activity-details">
+                  <strong>No activities yet</strong>
+                  <span>
+                    Add, update or delete an academic record to see it here.
+                  </span>
+                </div>
+              </div>
+            ) : (
+              activities.map((item) => (
+                <div className="activity-item" key={item.ActivityID}>
+                  <div className="activity-icon">
+                    <CheckCircle2 size={17} />
+                  </div>
 
-              <div className="activity-details">
-                <strong>Academic records are connected</strong>
-                <span>
-                  Dashboard statistics are retrieved from Supabase.
-                </span>
-              </div>
+                  <div className="activity-details">
+                    <strong>{item.Description}</strong>
+                    <span>
+                      {item.AdminName} · {item.Action} {item.EntityType}
+                      {item.RecordID ? ` · ID: ${item.RecordID}` : ""}
+                    </span>
+                  </div>
 
-              <div className="activity-time">
-                <Clock3 size={13} />
-                {loading ? "Loading" : "Live data"}
-              </div>
-            </div>
+                  <div className="activity-time">
+                    <Clock3 size={13} />
+                    {formatActivityTime(item.CreatedAt)}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </section>
 

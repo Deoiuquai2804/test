@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "@/components/app-shell";
 import { supabase } from "@/lib/supabase";
+import { logActivity } from "@/lib/activity";
 import {
   Search,
   Users,
@@ -188,6 +189,9 @@ export default function LecturersPage() {
       return;
     }
 
+    const wasEditing = editingLecturer !== null;
+    const lecturerRecordId = wasEditing ? editingLecturer! : lecturerId;
+
     const lecturerData = {
       LecName: lecturerName,
       DepID: form.DepID,
@@ -197,11 +201,11 @@ export default function LecturersPage() {
 
     setSaving(true);
 
-    const result = editingLecturer
+    const result = wasEditing
       ? await supabase
           .from("Lecturer")
           .update(lecturerData)
-          .eq("LecID", editingLecturer)
+          .eq("LecID", editingLecturer!)
       : await supabase.from("Lecturer").insert([
           {
             LecID: lecturerId,
@@ -216,8 +220,17 @@ export default function LecturersPage() {
       return;
     }
 
+    await logActivity({
+      action: wasEditing ? "Updated" : "Added",
+      entityType: "Lecturer",
+      recordId: lecturerRecordId,
+      description: wasEditing
+        ? `Updated lecturer ${lecturerName} (${lecturerRecordId})`
+        : `Added lecturer ${lecturerName} (${lecturerRecordId})`,
+    });
+
     setSuccessMessage(
-      editingLecturer
+      wasEditing
         ? "Lecturer updated successfully."
         : "Lecturer added successfully.",
     );
@@ -247,6 +260,13 @@ export default function LecturersPage() {
       setError(deleteError.message);
       return;
     }
+
+    await logActivity({
+      action: "Deleted",
+      entityType: "Lecturer",
+      recordId: lecturerId,
+      description: `Deleted lecturer ${lecturerId}`,
+    });
 
     setSuccessMessage("Lecturer deleted successfully.");
     await fetchData();

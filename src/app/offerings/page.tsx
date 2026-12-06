@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "@/components/app-shell";
 import { supabase } from "@/lib/supabase";
+import { logActivity } from "@/lib/activity";
 import {
   Search,
   CalendarDays,
@@ -224,13 +225,16 @@ export default function OfferingsPage() {
       LecID: form.LecID,
     };
 
+    const wasEditing = Boolean(editingOffering);
+    const activityId = wasEditing ? editingOffering! : offerNo;
+
     setSaving(true);
 
-    const result = editingOffering
+    const result = wasEditing
       ? await supabase
           .from("Offering")
           .update(offeringData)
-          .eq("OfferNo", editingOffering)
+          .eq("OfferNo", editingOffering!)
       : await supabase.from("Offering").insert([
           {
             OfferNo: offerNo,
@@ -245,8 +249,17 @@ export default function OfferingsPage() {
       return;
     }
 
+    await logActivity({
+      action: wasEditing ? "Updated" : "Added",
+      entityType: "Offering",
+      recordId: activityId,
+      description: wasEditing
+        ? `Updated offering ${activityId}`
+        : `Added offering ${activityId}`,
+    });
+
     setSuccessMessage(
-      editingOffering
+      wasEditing
         ? "Offering updated successfully."
         : "Offering added successfully.",
     );
@@ -276,6 +289,13 @@ export default function OfferingsPage() {
       setError(deleteError.message);
       return;
     }
+
+    await logActivity({
+      action: "Deleted",
+      entityType: "Offering",
+      recordId: offerNo,
+      description: `Deleted offering ${offerNo}`,
+    });
 
     setSuccessMessage("Offering deleted successfully.");
     await fetchData();

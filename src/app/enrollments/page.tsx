@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "@/components/app-shell";
 import { supabase } from "@/lib/supabase";
+import { logActivity } from "@/lib/activity";
 import {
   Search,
   ClipboardList,
@@ -255,14 +256,19 @@ export default function EnrollmentsPage() {
       }
     }
 
+    const wasEditing = editingEnrollment !== null;
+    const activityRecordId = wasEditing
+      ? `${editingEnrollment.OfferNo} - ${editingEnrollment.StdID}`
+      : `${form.OfferNo} - ${form.StdID}`;
+
     setSaving(true);
 
-    const result = editingEnrollment
+    const result = wasEditing
       ? await supabase
           .from("Enrollment")
           .update({ EnrGrade: grade })
-          .eq("OfferNo", editingEnrollment.OfferNo)
-          .eq("StdID", editingEnrollment.StdID)
+          .eq("OfferNo", editingEnrollment!.OfferNo)
+          .eq("StdID", editingEnrollment!.StdID)
       : await supabase.from("Enrollment").insert([
           {
             OfferNo: form.OfferNo,
@@ -278,8 +284,17 @@ export default function EnrollmentsPage() {
       return;
     }
 
+    await logActivity({
+      action: wasEditing ? "Updated" : "Added",
+      entityType: "Enrollment",
+      recordId: activityRecordId,
+      description: wasEditing
+        ? `Updated enrollment grade for student ${editingEnrollment!.StdID} in offering ${editingEnrollment!.OfferNo}`
+        : `Enrolled student ${form.StdID} in offering ${form.OfferNo}`,
+    });
+
     setSuccessMessage(
-      editingEnrollment
+      wasEditing
         ? "Enrollment grade updated successfully."
         : "Student enrolled successfully.",
     );
@@ -310,6 +325,13 @@ export default function EnrollmentsPage() {
       setError(deleteError.message);
       return;
     }
+
+    await logActivity({
+      action: "Deleted",
+      entityType: "Enrollment",
+      recordId: `${enrollment.OfferNo} - ${enrollment.StdID}`,
+      description: `Removed student ${enrollment.StdID} from offering ${enrollment.OfferNo}`,
+    });
 
     setSuccessMessage("Enrollment deleted successfully.");
     await fetchData();

@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "@/components/app-shell";
 import { supabase } from "@/lib/supabase";
+import { logActivity } from "@/lib/activity";
 import {
   Search,
   BookOpen,
@@ -169,6 +170,9 @@ export default function CoursesPage() {
       return;
     }
 
+    const wasEditing = editingCourse !== null;
+    const courseId = wasEditing ? editingCourse! : courseNo;
+
     const courseData = {
       CrsTitle: courseTitle,
       CrsCredit: credits,
@@ -177,11 +181,11 @@ export default function CoursesPage() {
 
     setSaving(true);
 
-    const result = editingCourse
+    const result = wasEditing
       ? await supabase
           .from("Course")
           .update(courseData)
-          .eq("CrsNo", editingCourse)
+          .eq("CrsNo", editingCourse!)
       : await supabase.from("Course").insert([
           {
             CrsNo: courseNo,
@@ -196,8 +200,17 @@ export default function CoursesPage() {
       return;
     }
 
+    await logActivity({
+      action: wasEditing ? "Updated" : "Added",
+      entityType: "Course",
+      recordId: courseId,
+      description: wasEditing
+        ? `Updated course ${courseTitle} (${courseId})`
+        : `Added course ${courseTitle} (${courseId})`,
+    });
+
     setSuccessMessage(
-      editingCourse
+      wasEditing
         ? "Course updated successfully."
         : "Course added successfully.",
     );
@@ -227,6 +240,13 @@ export default function CoursesPage() {
       setError(deleteError.message);
       return;
     }
+
+    await logActivity({
+      action: "Deleted",
+      entityType: "Course",
+      recordId: courseNo,
+      description: `Deleted course ${courseNo}`,
+    });
 
     setSuccessMessage("Course deleted successfully.");
     await fetchData();

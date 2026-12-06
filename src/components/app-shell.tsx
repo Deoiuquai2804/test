@@ -24,6 +24,7 @@ import {
   CheckCheck,
   Info,
   CircleAlert,
+  CheckCircle2,
 } from "lucide-react";
 
 const navigation = [
@@ -50,24 +51,15 @@ type NotificationItem = {
   type: "info" | "success" | "warning";
 };
 
-const initialNotifications: NotificationItem[] = [
-  {
-    id: 1,
-    title: "Welcome to UniManage",
-    message: "Your academic administration system is ready to use.",
-    time: "System message",
-    read: false,
-    type: "info",
-  },
-  {
-    id: 2,
-    title: "Database connected",
-    message: "Your application is configured to work with Supabase.",
-    time: "System message",
-    read: false,
-    type: "success",
-  },
-];
+type ActivityRecord = {
+  ActivityID: number;
+  AdminName: string;
+  Action: string;
+  EntityType: string;
+  RecordID: string | null;
+  Description: string;
+  CreatedAt: string;
+};
 
 export default function AppShell({
   title,
@@ -78,6 +70,7 @@ export default function AppShell({
 
   const [authLoading, setAuthLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState("");
 
   const [adminName, setAdminName] = useState("Admin User");
   const [adminEmail, setAdminEmail] = useState("");
@@ -85,7 +78,7 @@ export default function AppShell({
   const [profileOpen, setProfileOpen] = useState(false);
 
   const [notificationOpen, setNotificationOpen] = useState(false);
-  const [notifications, setNotifications] = useState(initialNotifications);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   const unreadCount = notifications.filter(
     (item) => !item.read
@@ -102,12 +95,14 @@ export default function AppShell({
 
       if (error || !data.session) {
         setIsAuthenticated(false);
+        setCurrentUserId("");
         setAuthLoading(false);
         router.replace("/login");
         return;
       }
 
       setIsAuthenticated(true);
+      setCurrentUserId(data.session.user.id);
       setAdminEmail(data.session.user.email || "");
       setAuthLoading(false);
     }
@@ -120,6 +115,7 @@ export default function AppShell({
       if (!mounted) return;
 
       setIsAuthenticated(!!session);
+      setCurrentUserId(session?.user.id || "");
       setAdminEmail(session?.user.email || "");
       setAuthLoading(false);
 
@@ -190,6 +186,86 @@ export default function AppShell({
     };
   }, []);
 
+  // Load real notifications from AdminActivity
+  useEffect(() => {
+    if (!isAuthenticated || !currentUserId) return;
+
+    let mounted = true;
+
+    const storageKey = `unimanage-read-notifications-${currentUserId}`;
+
+    function getReadIds(): number[] {
+      try {
+        const saved = localStorage.getItem(storageKey);
+        return saved ? JSON.parse(saved) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    async function loadNotifications() {
+      const { data, error } = await supabase
+        .from("AdminActivity")
+        .select(
+          "ActivityID, AdminName, Action, EntityType, RecordID, Description, CreatedAt"
+        )
+        .order("CreatedAt", { ascending: false })
+        .limit(20);
+
+      if (!mounted) return;
+
+      if (error) {
+        console.error("Unable to load notifications:", error);
+        return;
+      }
+
+      const readIds = getReadIds();
+
+      const mappedNotifications: NotificationItem[] = (
+        (data ?? []) as ActivityRecord[]
+      ).map((item) => {
+        const action = item.Action.toLowerCase();
+
+        let type: NotificationItem["type"] = "info";
+
+        if (action === "added") {
+          type = "success";
+        } else if (action === "deleted") {
+          type = "warning";
+        }
+
+        return {
+          id: item.ActivityID,
+          title: `${item.Action} ${item.EntityType}`,
+          message: `${item.AdminName}: ${item.Description}`,
+          time: new Date(item.CreatedAt).toLocaleString("en-GB", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          read: readIds.includes(item.ActivityID),
+          type,
+        };
+      });
+
+      setNotifications(mappedNotifications);
+    }
+
+    loadNotifications();
+
+    // Check for new activities every 15 seconds
+    const intervalId = window.setInterval(() => {
+      loadNotifications();
+    }, 15000);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(intervalId);
+    };
+  }, [isAuthenticated, currentUserId]);
+
   const initials =
     adminName
       .trim()
@@ -201,18 +277,52 @@ export default function AppShell({
 
   // Mark one notification as read
   function markAsRead(id: number) {
-    setNotifications((previous) =>
-      previous.map((item) =>
+    setNotifications((previous) => {
+      const updated = previous.map((item) =>
         item.id === id ? { ...item, read: true } : item
-      )
-    );
+      );
+
+      if (currentUserId) {
+        const storageKey = `unimanage-read-notifications-${currentUserId}`;
+
+        try {
+          const readIds = updated
+            .filter((item) => item.read)
+            .map((item) => item.id);
+
+          localStorage.setItem(storageKey, JSON.stringify(readIds));
+        } catch (error) {
+          console.error("Unable to save notification status:", error);
+        }
+      }
+
+      return updated;
+    });
   }
 
   // Mark all notifications as read
   function markAllAsRead() {
-    setNotifications((previous) =>
-      previous.map((item) => ({ ...item, read: true }))
-    );
+    setNotifications((previous) => {
+      const updated = previous.map((item) => ({
+        ...item,
+        read: true,
+      }));
+
+      if (currentUserId) {
+        const storageKey = `unimanage-read-notifications-${currentUserId}`;
+
+        try {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify(updated.map((item) => item.id))
+          );
+        } catch (error) {
+          console.error("Unable to save notification status:", error);
+        }
+      }
+
+      return updated;
+    });
   }
 
   // Sign out
@@ -383,7 +493,9 @@ export default function AppShell({
                         const Icon =
                           item.type === "warning"
                             ? CircleAlert
-                            : Info;
+                            : item.type === "success"
+                              ? CheckCircle2
+                              : Info;
 
                         return (
                           <div
