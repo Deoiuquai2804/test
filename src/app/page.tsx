@@ -1,69 +1,400 @@
-import Image from "next/image";
 
-export default function Home() {
+"use client";
+
+import { useEffect, useState } from "react";
+import AppShell from "@/components/app-shell";
+import Link from "next/link";
+import { supabase } from "@/lib/supabase";
+import {
+  Building2,
+  GraduationCap,
+  BookOpen,
+  Users,
+  ChevronDown,
+  ChevronRight,
+  UserPlus,
+  BookPlus,
+  CalendarPlus,
+  FileUp,
+  ArrowUpRight,
+  Clock3,
+  CheckCircle2,
+} from "lucide-react";
+
+type EnrollmentTerm = {
+  OfferNo: string;
+  OffSemester: string | null;
+  OffYear: number | null;
+};
+
+type ChartItem = {
+  label: string;
+  value: number;
+};
+
+export default function Dashboard() {
+  const [statistics, setStatistics] = useState({
+    students: 0,
+    departments: 0,
+    courses: 0,
+    lecturers: 0,
+  });
+
+  const [monthlyEnrollments, setMonthlyEnrollments] = useState<ChartItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    async function fetchDashboardData() {
+      try {
+        setLoading(true);
+        setError("");
+
+        const [
+          studentResult,
+          departmentResult,
+          courseResult,
+          lecturerResult,
+        ] = await Promise.all([
+          supabase.from("Student").select("*", { count: "exact", head: true }),
+          supabase.from("Department").select("*", { count: "exact", head: true }),
+          supabase.from("Course").select("*", { count: "exact", head: true }),
+          supabase.from("Lecturer").select("*", { count: "exact", head: true }),
+        ]);
+
+        const results = [
+          studentResult,
+          departmentResult,
+          courseResult,
+          lecturerResult,
+        ];
+
+        const failedResult = results.find((result) => result.error);
+
+        if (failedResult?.error) {
+          throw failedResult.error;
+        }
+
+        setStatistics({
+          students: studentResult.count ?? 0,
+          departments: departmentResult.count ?? 0,
+          courses: courseResult.count ?? 0,
+          lecturers: lecturerResult.count ?? 0,
+        });
+
+        // Fetch all Enrollment records, avoiding Supabase's 1,000-row limit.
+        const allEnrollments: { OfferNo: string }[] = [];
+        const pageSize = 1000;
+        let from = 0;
+
+        while (true) {
+          const { data, error: enrollmentError } = await supabase
+            .from("Enrollment")
+            .select("OfferNo")
+            .order("OfferNo", { ascending: true })
+            .range(from, from + pageSize - 1);
+
+          if (enrollmentError) throw enrollmentError;
+
+          const rows = data ?? [];
+          allEnrollments.push(...rows);
+
+          if (rows.length < pageSize) break;
+          from += pageSize;
+        }
+
+        const { data: offerings, error: offeringError } = await supabase
+          .from("Offering")
+          .select("OfferNo, OffSemester, OffYear");
+
+        if (offeringError) throw offeringError;
+
+        const termMap = new Map<string, number>();
+
+        const offeringMap = new Map(
+          ((offerings ?? []) as EnrollmentTerm[]).map((item) => [
+            item.OfferNo,
+            `${item.OffSemester ?? "Unknown"} ${item.OffYear ?? ""}`.trim(),
+          ])
+        );
+
+        allEnrollments.forEach((enrollment) => {
+          const term = offeringMap.get(enrollment.OfferNo);
+
+          if (term) {
+            termMap.set(term, (termMap.get(term) ?? 0) + 1);
+          }
+        });
+
+        const chartData = Array.from(termMap.entries())
+          .map(([label, value]) => ({ label, value }))
+          .sort((a, b) => a.label.localeCompare(b.label, undefined, {
+            numeric: true,
+          }))
+          .slice(-7);
+
+        setMonthlyEnrollments(chartData);
+      } catch (err) {
+        console.error("Dashboard loading error:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load dashboard data."
+        );
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    fetchDashboardData();
+  }, []);
+
+  const statisticsCards = [
+    {
+      label: "Total Students",
+      value: statistics.students,
+      description: "Across all departments",
+      icon: GraduationCap,
+      color: "blue",
+    },
+    {
+      label: "Departments",
+      value: statistics.departments,
+      description: "Academic departments",
+      icon: Building2,
+      color: "green",
+    },
+    {
+      label: "Courses",
+      value: statistics.courses,
+      description: "Available in catalog",
+      icon: BookOpen,
+      color: "purple",
+    },
+    {
+      label: "Lecturers",
+      value: statistics.lecturers,
+      description: "Teaching staff members",
+      icon: Users,
+      color: "orange",
+    },
+  ];
+
+  const maxValue = Math.max(
+    1,
+    ...monthlyEnrollments.map((item) => item.value)
+  );
+
+  const chartMax = Math.ceil(maxValue / 50) * 50 || 50;
+
+  const chartLabels = [
+    chartMax,
+    Math.round(chartMax * 0.75),
+    Math.round(chartMax * 0.5),
+    Math.round(chartMax * 0.25),
+    0,
+  ];
+
+  const quickActions = [
+    {
+      title: "Add Student",
+      description: "Manage student records",
+      href: "/students",
+      icon: UserPlus,
+    },
+    {
+      title: "Add Course",
+      description: "Manage the course catalog",
+      href: "/courses",
+      icon: BookPlus,
+    },
+    {
+      title: "Create Offering",
+      description: "Manage course offerings",
+      href: "/offerings",
+      icon: CalendarPlus,
+    },
+    {
+      title: "Manage Enrollments",
+      description: "View enrollment records",
+      href: "/enrollments",
+      icon: FileUp,
+    },
+  ];
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <AppShell title="Dashboard">
+      <div className="dashboard-content">
+        <section className="welcome-row">
+          <div>
+            <h2>Welcome back, Admin</h2>
+            <p>
+              Here is an overview of your institution’s academic records.
+            </p>
+          </div>
+
+          <button className="academic-year-button">
+            Academic Records
+            <ChevronDown size={15} />
+          </button>
+        </section>
+
+        {error && (
+          <div className="error-message">
+            Unable to load some dashboard data: {error}
+          </div>
+        )}
+
+        <section className="statistics-grid">
+          {statisticsCards.map((stat) => {
+            const Icon = stat.icon;
+
+            return (
+              <article className="stat-card" key={stat.label}>
+                <div className={`stat-icon ${stat.color}`}>
+                  <Icon size={20} strokeWidth={1.9} />
+                </div>
+                <div className="stat-label">{stat.label}</div>
+                <div className="stat-value">
+                  {loading ? "..." : stat.value.toLocaleString()}
+                </div>
+                <div className="stat-description">
+                  {stat.description}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+
+        <section className="dashboard-grid">
+          <article className="panel enrollment-panel">
+            <div className="panel-heading">
+              <div>
+                <h3>Enrollment Overview</h3>
+                <p>Enrollment records by semester</p>
+              </div>
+              <div className="chart-legend">
+                <span className="legend-dot" />
+                Enrollments
+              </div>
+            </div>
+
+            <div className="chart">
+              <div className="chart-y-labels">
+                {chartLabels.map((label, index) => (
+                  <span key={index}>{label}</span>
+                ))}
+              </div>
+
+              <div className="chart-main">
+                <div className="chart-grid-lines">
+                  {chartLabels.map((_, index) => (
+                    <span key={index} />
+                  ))}
+                </div>
+
+                <div className="chart-bars">
+                  {!loading && monthlyEnrollments.length === 0 ? (
+                    <p>No enrollment data available.</p>
+                  ) : (
+                    monthlyEnrollments.map((item) => (
+                      <div className="chart-column" key={item.label}>
+                        <div
+                          className="chart-bar"
+                          style={{
+                            height: `${(item.value / chartMax) * 100}%`,
+                          }}
+                          title={`${item.value} enrollments`}
+                        />
+                        <span className="chart-month">
+                          {item.label}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article className="panel quick-actions-panel">
+            <div className="panel-heading">
+              <div>
+                <h3>Quick Actions</h3>
+                <p>Common administration tasks</p>
+              </div>
+            </div>
+
+            <div className="quick-actions-list">
+              {quickActions.map((action) => {
+                const Icon = action.icon;
+
+                return (
+                  <Link
+                    href={action.href}
+                    className="quick-action"
+                    key={action.title}
+                  >
+                    <div className="quick-action-icon">
+                      <Icon size={18} />
+                    </div>
+
+                    <div className="quick-action-text">
+                      <strong>{action.title}</strong>
+                      <span>{action.description}</span>
+                    </div>
+
+                    <ChevronRight
+                      size={17}
+                      className="quick-action-arrow"
+                    />
+                  </Link>
+                );
+              })}
+            </div>
+          </article>
+        </section>
+
+        <section className="panel activity-panel">
+          <div className="panel-heading activity-heading">
+            <div>
+              <h3>Recent Activity</h3>
+              <p>Activity tracking is not currently available</p>
+            </div>
+
+            <Link href="/students" className="view-all-link">
+              View records <ArrowUpRight size={15} />
+            </Link>
+          </div>
+
+          <div className="activity-list">
+            <div className="activity-item">
+              <div className="activity-icon">
+                <CheckCircle2 size={17} />
+              </div>
+
+              <div className="activity-details">
+                <strong>Academic records are connected</strong>
+                <span>
+                  Dashboard statistics are retrieved from Supabase.
+                </span>
+              </div>
+
+              <div className="activity-time">
+                <Clock3 size={13} />
+                {loading ? "Loading" : "Live data"}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <footer className="dashboard-footer">
+          <span>
+            UniManage · Academic Administration System
+          </span>
+          <span>Dashboard</span>
+        </footer>
+      </div>
+    </AppShell>
   );
 }
