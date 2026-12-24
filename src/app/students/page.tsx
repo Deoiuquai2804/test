@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
@@ -15,6 +14,8 @@ import {
   UserPlus,
   Pencil,
   Trash2,
+  Loader2,
+  CheckCircle2,
 } from "lucide-react";
 
 type Student = {
@@ -66,21 +67,48 @@ export default function StudentsPage() {
     setLoading(true);
     setError("");
 
-    const { data, error } = await supabase
-      .from("Student")
-      .select(
-        "StdID, StdName, StdBirthDate, StdMajor, StdClass, StdGPA, DepID"
-      )
-      .order("StdID", { ascending: true });
+    try {
+      const allStudents: Student[] = [];
+      const pageSize = 1000;
+      let from = 0;
 
-    if (error) {
-      setError(error.message);
+      while (true) {
+        const { data, error } = await supabase
+          .from("Student")
+          .select(
+            "StdID, StdName, StdBirthDate, StdMajor, StdClass, StdGPA, DepID"
+          )
+          .order("StdID", { ascending: true })
+          .range(from, from + pageSize - 1);
+
+        if (error) {
+          throw error;
+        }
+
+        const records = (data ?? []) as Student[];
+
+        allStudents.push(...records);
+
+        if (records.length < pageSize) {
+          break;
+        }
+
+        from += pageSize;
+      }
+
+      setStudents(allStudents);
+    } catch (err) {
       setStudents([]);
-    } else {
-      setStudents((data ?? []) as Student[]);
-    }
 
-    setLoading(false);
+      setError(
+        err instanceof Error
+          ? err.message
+          : (err as { message?: string })?.message ||
+              "Unable to load student records."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   // Fetch departments
@@ -107,10 +135,19 @@ export default function StudentsPage() {
     setDepartmentLoading(false);
   }
 
+  // Initial data loading
   useEffect(() => {
     fetchStudents();
     fetchDepartments();
   }, []);
+
+  // Refresh data
+  async function refreshData() {
+    await Promise.all([
+      fetchStudents(),
+      fetchDepartments(),
+    ]);
+  }
 
   // Search students
   const filteredStudents = useMemo(() => {
@@ -186,6 +223,8 @@ export default function StudentsPage() {
   ) {
     event.preventDefault();
 
+    if (saving) return;
+
     setFormError("");
     setSuccessMessage("");
 
@@ -205,14 +244,17 @@ export default function StudentsPage() {
       const gpa = Number(form.StdGPA);
 
       if (!Number.isFinite(gpa) || gpa < 0 || gpa > 4) {
-        setFormError("GPA must be a valid number between 0 and 4.");
+        setFormError(
+          "GPA must be a valid number between 0 and 4."
+        );
         return;
       }
     }
 
     // Find selected department
     const selectedDepartment = departments.find(
-      (department) => String(department.DepID) === form.DepID
+      (department) =>
+        String(department.DepID) === form.DepID
     );
 
     if (!selectedDepartment) {
@@ -227,65 +269,77 @@ export default function StudentsPage() {
       StdBirthDate: form.StdBirthDate || null,
       StdMajor: form.StdMajor.trim() || null,
       StdClass: form.StdClass.trim() || null,
-      StdGPA: form.StdGPA === "" ? null : Number(form.StdGPA),
+      StdGPA:
+        form.StdGPA === ""
+          ? null
+          : Number(form.StdGPA),
       DepID: selectedDepartment.DepID,
     };
 
     setSaving(true);
 
-    let submitError = null;
+    try {
+      let submitError = null;
 
-    if (editingStudent) {
-      // Update existing student
-      const { error } = await supabase
-        .from("Student")
-        .update(studentData)
-        .eq("StdID", editingStudent);
+      if (editingStudent) {
+        // Update existing student
+        const { error } = await supabase
+          .from("Student")
+          .update(studentData)
+          .eq("StdID", editingStudent);
 
-      submitError = error;
-    } else {
-      // Create new student
-      const { error } = await supabase
-        .from("Student")
-        .insert([
-          {
-            StdID: form.StdID.trim(),
-            ...studentData,
-          },
-        ]);
+        submitError = error;
+      } else {
+        // Create new student
+        const { error } = await supabase
+          .from("Student")
+          .insert([
+            {
+              StdID: form.StdID.trim(),
+              ...studentData,
+            },
+          ]);
 
-      submitError = error;
-    }
+        submitError = error;
+      }
 
-    if (submitError) {
+      if (submitError) {
+        setFormError(submitError.message);
+        return;
+      }
+
+      // Save activity history
+      const wasEditing = Boolean(editingStudent);
+
+      await logActivity({
+        action: wasEditing ? "Updated" : "Added",
+        entityType: "Student",
+        recordId: wasEditing
+          ? editingStudent!
+          : form.StdID.trim(),
+        description: wasEditing
+          ? `Updated student ${form.StdName.trim()}`
+          : `Added student ${form.StdName.trim()}`,
+      });
+
+      closeForm();
+
+      setSuccessMessage(
+        wasEditing
+          ? "Student updated successfully."
+          : "Student created successfully."
+      );
+
+      await fetchStudents();
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : "Unable to save student information."
+      );
+    } finally {
       setSaving(false);
-      setFormError(submitError.message);
-      return;
     }
-
-    // Save activity history
-    const wasEditing = Boolean(editingStudent);
-
-    await logActivity({
-      action: wasEditing ? "Updated" : "Added",
-      entityType: "Student",
-      recordId: wasEditing ? editingStudent! : form.StdID.trim(),
-      description: wasEditing
-        ? `Updated student ${form.StdName.trim()}`
-        : `Added student ${form.StdName.trim()}`,
-    });
-
-    setSaving(false);
-
-    closeForm();
-
-    setSuccessMessage(
-      wasEditing
-        ? "Student updated successfully."
-        : "Student created successfully."
-    );
-
-    await fetchStudents();
   }
 
   // Delete Student
@@ -325,185 +379,341 @@ export default function StudentsPage() {
 
   return (
     <AppShell title="Students">
-      <div className="min-h-screen bg-[#f6f8fb] p-8">
-        <div className="mx-auto max-w-[1400px] space-y-6">
+      <div className="min-h-screen min-w-0 bg-[#f6f8fb] p-4 sm:p-6 lg:p-8">
+        <div className="mx-auto w-full min-w-0 max-w-[1400px] space-y-6">
 
           {/* Page Header */}
           <section className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-2xl font-semibold text-[#1f2e40]">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xl font-semibold text-[#1f2e40] sm:text-2xl">
                 Student Management
               </h2>
+
               <p className="mt-1 text-sm text-[#6e7d91]">
                 View and manage student academic records.
               </p>
             </div>
 
-            <div className="flex gap-3">
-              <button
-                onClick={() => {
-                  fetchStudents();
-                  fetchDepartments();
-                }}
-                disabled={loading || departmentLoading}
-                className="inline-flex items-center gap-2 rounded-lg border border-[#dce3ec] bg-white px-4 py-2.5 text-sm font-medium text-[#34465c] hover:bg-[#f8fafc] disabled:opacity-50"
-              >
-                <RefreshCw
-                  size={16}
-                  className={
-                    loading || departmentLoading
-                      ? "animate-spin"
-                      : ""
-                  }
-                />
-                Refresh
-              </button>
-
-              <button
-                onClick={openAddForm}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#3670b0] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#2d6098]"
-              >
-                <Plus size={17} />
-                Add New Student
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={openAddForm}
+              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#3670b0] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#2d6098]"
+            >
+              <Plus size={17} />
+              Add Student
+            </button>
           </section>
 
           {/* Success Message */}
           {successMessage && (
-            <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
-              {successMessage}
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <CheckCircle2
+                  size={18}
+                  className="shrink-0"
+                />
+
+                <span>{successMessage}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSuccessMessage("")}
+                className="shrink-0 rounded-md p-1 hover:bg-green-100"
+                aria-label="Dismiss message"
+              >
+                <X size={17} />
+              </button>
             </div>
           )}
 
           {/* Statistics */}
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-[#e3e8f0] bg-white p-5">
-              <div className="flex items-center justify-between">
-                <div>
+          <section className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+
+            {/* Total Students */}
+            <div className="min-w-0 rounded-xl border border-[#e3e8f0] bg-white p-5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
                   <p className="text-sm text-[#6e7d91]">
                     Total Students
                   </p>
-                  <p className="mt-2 text-3xl font-semibold text-[#1f2e40]">
-                    {loading ? "—" : students.length}
-                  </p>
+
+                  {loading ? (
+                    <div className="mt-3 h-8 w-16 animate-pulse rounded-md bg-[#e3e8f0]" />
+                  ) : (
+                    <p className="mt-2 text-3xl font-semibold text-[#1f2e40]">
+                      {error
+                        ? "—"
+                        : students.length.toLocaleString()}
+                    </p>
+                  )}
                 </div>
 
-                <div className="rounded-lg bg-[#edf4fc] p-3 text-[#3670b0]">
+                <div className="shrink-0 rounded-lg bg-[#edf4fc] p-3 text-[#3670b0]">
                   <GraduationCap size={23} />
                 </div>
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#e3e8f0] bg-white p-5">
-              <p className="text-sm text-[#6e7d91]">
-                Matching Records
-              </p>
-              <p className="mt-2 text-3xl font-semibold text-[#1f2e40]">
-                {loading ? "—" : filteredStudents.length}
-              </p>
+            {/* Matching Records */}
+            <div className="min-w-0 rounded-xl border border-[#e3e8f0] bg-white p-5">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm text-[#6e7d91]">
+                    Matching Records
+                  </p>
+
+                  {loading ? (
+                    <div className="mt-3 h-8 w-16 animate-pulse rounded-md bg-[#e3e8f0]" />
+                  ) : (
+                    <p className="mt-2 text-3xl font-semibold text-[#1f2e40]">
+                      {error
+                        ? "—"
+                        : filteredStudents.length.toLocaleString()}
+                    </p>
+                  )}
+                </div>
+
+                <div className="shrink-0 rounded-lg bg-[#edf4fc] p-3 text-[#3670b0]">
+                  <Search size={23} />
+                </div>
+              </div>
             </div>
           </section>
 
           {/* Student Table */}
-          <section className="overflow-hidden rounded-xl border border-[#e3e8f0] bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e3e8f0] p-5">
-              <div>
+          <section className="w-full min-w-0 overflow-hidden rounded-xl border border-[#e3e8f0] bg-white">
+
+            {/* Table Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e3e8f0] p-4 sm:p-5">
+              <div className="min-w-0">
                 <h3 className="font-semibold text-[#1f2e40]">
                   Student Records
                 </h3>
+
                 <p className="mt-1 text-sm text-[#6e7d91]">
-                  Student information retrieved from Supabase.
+                  Browse and manage student information.
                 </p>
               </div>
 
-              <div className="relative w-full sm:w-80">
-                <Search
-                  size={17}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a98a9]"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search by name, ID, major..."
-                  className="w-full rounded-lg border border-[#dce3ec] py-2.5 pl-10 pr-4 text-sm text-[#1f2e40] outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10"
-                />
+              <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+
+                {/* Search */}
+                <div className="relative min-w-0 flex-1 sm:w-72">
+                  <Search
+                    size={17}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#8a98a9]"
+                  />
+
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(event) =>
+                      setSearch(event.target.value)
+                    }
+                    placeholder="Search by name, ID, major..."
+                    aria-label="Search students"
+                    className="h-10 w-full min-w-0 rounded-lg border border-[#dce3ec] pl-10 pr-3 text-sm text-[#1f2e40] outline-none transition-colors focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10"
+                  />
+                </div>
+
+                {/* Refresh */}
+                <button
+                  type="button"
+                  onClick={refreshData}
+                  disabled={loading || departmentLoading}
+                  title="Refresh records"
+                  aria-label="Refresh student records"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#dce3ec] bg-white text-[#526276] transition-colors hover:border-[#3670b0] hover:bg-[#edf4fc] hover:text-[#3670b0] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={17}
+                    className={
+                      loading || departmentLoading
+                        ? "animate-spin"
+                        : ""
+                    }
+                  />
+                </button>
               </div>
             </div>
 
+            {/* Error Message */}
             {error && (
-              <div className="m-5 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                <AlertCircle size={18} className="mt-0.5 shrink-0" />
-                <div>
+              <div
+                role="alert"
+                className="m-4 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 sm:m-5"
+              >
+                <AlertCircle
+                  size={18}
+                  className="mt-0.5 shrink-0"
+                />
+
+                <div className="min-w-0 break-words">
                   <p className="font-semibold">
                     Unable to load student records
                   </p>
+
                   <p className="mt-1">{error}</p>
                 </div>
               </div>
             )}
 
-            <div className="overflow-x-auto">
+            {/* Scrollable Table */}
+            <div
+              className="w-full min-w-0 max-w-full overflow-x-auto"
+              tabIndex={0}
+              role="region"
+              aria-label="Student records table"
+            >
               <table className="w-full min-w-[1050px] text-left text-sm">
                 <thead className="bg-[#f8fafc] text-xs uppercase tracking-wide text-[#6e7d91]">
                   <tr>
-                    <th className="px-5 py-4 font-semibold">Student ID</th>
-                    <th className="px-5 py-4 font-semibold">Full Name</th>
-                    <th className="px-5 py-4 font-semibold">Date of Birth</th>
-                    <th className="px-5 py-4 font-semibold">Major</th>
-                    <th className="px-5 py-4 font-semibold">Class</th>
-                    <th className="px-5 py-4 font-semibold">GPA</th>
-                    <th className="px-5 py-4 font-semibold">Department ID</th>
-                    <th className="px-5 py-4 text-center font-semibold">Actions</th>
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Student ID
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Full Name
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Date of Birth
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Major
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Class
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      GPA
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 font-semibold">
+                      Department ID
+                    </th>
+
+                    <th className="whitespace-nowrap px-5 py-4 text-center font-semibold">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
 
                 <tbody className="divide-y divide-[#edf0f4]">
+
+                  {/* Loading State */}
                   {loading ? (
                     <tr>
-                      <td
-                        colSpan={8}
-                        className="px-5 py-12 text-center text-[#6e7d91]"
-                      >
-                        Loading student records...
+                      <td colSpan={8} className="px-5 py-16">
+                        <div
+                          role="status"
+                          className="flex flex-col items-center justify-center gap-3 text-[#6e7d91]"
+                        >
+                          <Loader2
+                            size={28}
+                            className="animate-spin text-[#3670b0]"
+                          />
+
+                          <p className="text-sm font-medium">
+                            Loading student records...
+                          </p>
+
+                          <p className="text-xs">
+                            Please wait a moment.
+                          </p>
+                        </div>
                       </td>
                     </tr>
+
                   ) : error ? (
+
+                    /* Error State */
                     <tr>
-                      <td
-                        colSpan={8}
-                        className="px-5 py-12 text-center text-[#6e7d91]"
-                      >
-                        Please check your Supabase connection and refresh.
+                      <td colSpan={8} className="px-5 py-14">
+                        <div className="flex flex-col items-center justify-center gap-3 text-[#6e7d91]">
+                          <AlertCircle
+                            size={28}
+                            className="text-red-400"
+                          />
+
+                          <p className="text-sm">
+                            Unable to display student records.
+                          </p>
+
+                          <button
+                            type="button"
+                            onClick={refreshData}
+                            className="text-sm font-medium text-[#3670b0] hover:underline"
+                          >
+                            Try again
+                          </button>
+                        </div>
                       </td>
                     </tr>
+
                   ) : filteredStudents.length === 0 ? (
+
+                    /* Empty State */
                     <tr>
-                      <td
-                        colSpan={8}
-                        className="px-5 py-12 text-center text-[#6e7d91]"
-                      >
-                        {students.length === 0
-                          ? "No student records found."
-                          : "No students match your search."}
+                      <td colSpan={8} className="px-5 py-16">
+                        <div className="flex flex-col items-center justify-center gap-3">
+                          <div className="rounded-full bg-[#f1f5f9] p-4 text-[#8a98a9]">
+                            {students.length === 0 ? (
+                              <GraduationCap size={28} />
+                            ) : (
+                              <Search size={28} />
+                            )}
+                          </div>
+
+                          <p className="font-medium text-[#34465c]">
+                            {students.length === 0
+                              ? "No student records found."
+                              : "No matching students."}
+                          </p>
+
+                          <p className="text-sm text-[#6e7d91]">
+                            {students.length === 0
+                              ? "Add a student to get started."
+                              : "Try searching with a different keyword."}
+                          </p>
+
+                          {search.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setSearch("")}
+                              className="text-sm font-medium text-[#3670b0] hover:underline"
+                            >
+                              Clear search
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
+
                   ) : (
+
+                    /* Student Records */
                     filteredStudents.map((student) => (
                       <tr
                         key={student.StdID}
                         className="transition-colors hover:bg-[#f8fafc]"
                       >
-                        <td className="px-5 py-4 font-medium text-[#3670b0]">
+                        <td className="whitespace-nowrap px-5 py-4 font-medium text-[#3670b0]">
                           {student.StdID}
                         </td>
 
-                        <td className="px-5 py-4 font-medium text-[#1f2e40]">
+                        <td className="whitespace-nowrap px-5 py-4 font-medium text-[#1f2e40]">
                           {student.StdName}
                         </td>
 
-                        <td className="px-5 py-4 text-[#526276]">
+                        <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdBirthDate
                             ? new Date(
                                 student.StdBirthDate
@@ -515,36 +725,44 @@ export default function StudentsPage() {
                           {student.StdMajor || "—"}
                         </td>
 
-                        <td className="px-5 py-4 text-[#526276]">
+                        <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdClass || "—"}
                         </td>
 
-                        <td className="px-5 py-4 text-[#526276]">
+                        <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdGPA ?? "—"}
                         </td>
 
-                        <td className="px-5 py-4 text-[#526276]">
+                        <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.DepID ?? "—"}
                         </td>
 
-                        <td className="px-5 py-4">
+                        {/* Actions */}
+                        <td className="whitespace-nowrap px-5 py-4">
                           <div className="flex items-center justify-center gap-2">
+
+                            {/* Edit */}
                             <button
                               type="button"
-                              onClick={() => openEditForm(student)}
-                              className="rounded-lg p-2 text-[#3670b0] hover:bg-[#edf4fc]"
+                              onClick={() =>
+                                openEditForm(student)
+                              }
+                              className="rounded-lg p-2 text-[#3670b0] transition-colors hover:bg-[#edf4fc]"
                               aria-label="Edit student"
                               title="Edit student"
                             >
                               <Pencil size={17} />
                             </button>
 
+                            {/* Delete */}
                             <button
                               type="button"
                               onClick={() =>
-                                handleDeleteStudent(student.StdID)
+                                handleDeleteStudent(
+                                  student.StdID
+                                )
                               }
-                              className="rounded-lg p-2 text-red-500 hover:bg-red-50"
+                              className="rounded-lg p-2 text-red-500 transition-colors hover:bg-red-50"
                               aria-label="Delete student"
                               title="Delete student"
                             >
@@ -559,9 +777,19 @@ export default function StudentsPage() {
               </table>
             </div>
 
-            <div className="border-t border-[#e3e8f0] px-5 py-4 text-sm text-[#6e7d91]">
-              Showing {loading ? 0 : filteredStudents.length} of{" "}
-              {loading ? 0 : students.length} student records
+            {/* Table Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e3e8f0] px-5 py-4 text-sm text-[#6e7d91]">
+              <span>
+                {loading
+                  ? "Loading records..."
+                  : error
+                    ? "Records unavailable"
+                    : `Showing ${filteredStudents.length.toLocaleString()} of ${students.length.toLocaleString()} student records`}
+              </span>
+
+              <span className="text-xs text-[#8a98a9] xl:hidden">
+                Scroll horizontally to view all columns.
+              </span>
             </div>
           </section>
         </div>
@@ -569,13 +797,23 @@ export default function StudentsPage() {
         {/* Add / Edit Student Modal */}
         {showForm && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#132f4d]/40 p-4">
-            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-xl">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="student-modal-title"
+              className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-xl"
+            >
 
               {/* Modal Header */}
-              <div className="flex items-center justify-between border-b border-[#e3e8f0] px-6 py-5">
-                <div>
-                  <h3 className="text-lg font-semibold text-[#1f2e40]">
-                    {editingStudent ? "Edit Student" : "Add New Student"}
+              <div className="flex items-start justify-between gap-4 border-b border-[#e3e8f0] px-4 py-5 sm:px-6">
+                <div className="min-w-0">
+                  <h3
+                    id="student-modal-title"
+                    className="text-lg font-semibold text-[#1f2e40]"
+                  >
+                    {editingStudent
+                      ? "Edit Student"
+                      : "Add New Student"}
                   </h3>
 
                   <p className="mt-1 text-sm text-[#6e7d91]">
@@ -588,7 +826,8 @@ export default function StudentsPage() {
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="rounded-lg p-2 text-[#6e7d91] hover:bg-[#f1f4f8]"
+                  disabled={saving}
+                  className="shrink-0 rounded-lg p-2 text-[#6e7d91] hover:bg-[#f1f4f8] disabled:cursor-not-allowed disabled:opacity-50"
                   aria-label="Close form"
                 >
                   <X size={20} />
@@ -598,12 +837,23 @@ export default function StudentsPage() {
               {/* Form */}
               <form
                 onSubmit={handleSubmitStudent}
-                className="space-y-5 p-6"
+                className="space-y-5 p-4 sm:p-6"
               >
+
+                {/* Form Error */}
                 {formError && (
-                  <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                    <AlertCircle size={17} className="mt-0.5 shrink-0" />
-                    <span>{formError}</span>
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                  >
+                    <AlertCircle
+                      size={17}
+                      className="mt-0.5 shrink-0"
+                    />
+
+                    <span className="min-w-0 break-words">
+                      {formError}
+                    </span>
                   </div>
                 )}
 
@@ -613,67 +863,89 @@ export default function StudentsPage() {
                     Personal Information
                   </h4>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <label className="space-y-1.5">
+                  <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+
+                    {/* Student ID */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Student ID *
                       </span>
 
                       <input
                         required
-                        disabled={Boolean(editingStudent)}
+                        disabled={
+                          Boolean(editingStudent) || saving
+                        }
                         value={form.StdID}
                         onChange={(e) =>
-                          updateForm("StdID", e.target.value)
+                          updateForm(
+                            "StdID",
+                            e.target.value
+                          )
                         }
                         placeholder="Enter student ID"
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    <label className="space-y-1.5">
+                    {/* Full Name */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Full Name *
                       </span>
 
                       <input
                         required
+                        disabled={saving}
                         value={form.StdName}
                         onChange={(e) =>
-                          updateForm("StdName", e.target.value)
+                          updateForm(
+                            "StdName",
+                            e.target.value
+                          )
                         }
                         placeholder="Enter full name"
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    <label className="space-y-1.5">
+                    {/* Date of Birth */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Date of Birth
                       </span>
 
                       <input
                         type="date"
+                        disabled={saving}
                         value={form.StdBirthDate}
                         onChange={(e) =>
-                          updateForm("StdBirthDate", e.target.value)
+                          updateForm(
+                            "StdBirthDate",
+                            e.target.value
+                          )
                         }
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    <label className="space-y-1.5">
+                    {/* Major */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Major
                       </span>
 
                       <input
+                        disabled={saving}
                         value={form.StdMajor}
                         onChange={(e) =>
-                          updateForm("StdMajor", e.target.value)
+                          updateForm(
+                            "StdMajor",
+                            e.target.value
+                          )
                         }
                         placeholder="Enter major"
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
                   </div>
@@ -685,23 +957,30 @@ export default function StudentsPage() {
                     Academic Information
                   </h4>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <label className="space-y-1.5">
+                  <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+
+                    {/* Class */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Class
                       </span>
 
                       <input
+                        disabled={saving}
                         value={form.StdClass}
                         onChange={(e) =>
-                          updateForm("StdClass", e.target.value)
+                          updateForm(
+                            "StdClass",
+                            e.target.value
+                          )
                         }
                         placeholder="Enter class"
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    <label className="space-y-1.5">
+                    {/* GPA */}
+                    <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         GPA
                       </span>
@@ -711,30 +990,44 @@ export default function StudentsPage() {
                         min="0"
                         max="4"
                         step="0.01"
+                        disabled={saving}
                         value={form.StdGPA}
                         onChange={(e) =>
-                          updateForm("StdGPA", e.target.value)
+                          updateForm(
+                            "StdGPA",
+                            e.target.value
+                          )
                         }
                         placeholder="0.00 – 4.00"
-                        className="w-full rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    <label className="space-y-1.5 sm:col-span-2">
-                      <span className="text-sm font-medium text-[#34465c]">
+                    {/* Department */}
+                    <div className="min-w-0 space-y-1.5 sm:col-span-2">
+                      <label
+                        htmlFor="student-department"
+                        className="text-sm font-medium text-[#34465c]"
+                      >
                         Department *
-                      </span>
+                      </label>
 
                       <select
+                        id="student-department"
                         required
                         value={form.DepID}
                         onChange={(e) =>
-                          updateForm("DepID", e.target.value)
+                          updateForm(
+                            "DepID",
+                            e.target.value
+                          )
                         }
                         disabled={
-                          departmentLoading || departments.length === 0
+                          saving ||
+                          departmentLoading ||
+                          departments.length === 0
                         }
-                        className="w-full rounded-lg border border-[#dce3ec] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] disabled:cursor-not-allowed disabled:bg-[#f8fafc]"
+                        className="w-full min-w-0 rounded-lg border border-[#dce3ec] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f8fafc]"
                       >
                         <option value="">
                           {departmentLoading
@@ -749,40 +1042,55 @@ export default function StudentsPage() {
                             key={String(department.DepID)}
                             value={String(department.DepID)}
                           >
-                            {department.DepName} ({department.DepID})
+                            {department.DepName} (
+                            {department.DepID})
                           </option>
                         ))}
                       </select>
 
                       {departmentError && (
-                        <p className="mt-2 text-xs text-red-600">
+                        <p className="mt-2 break-words text-xs text-red-600">
                           {departmentError}
                         </p>
                       )}
 
-                      {!departmentError && !departmentLoading && (
-                        <button
-                          type="button"
-                          onClick={fetchDepartments}
-                          className="mt-2 text-xs font-medium text-[#3670b0] hover:underline"
-                        >
-                          Refresh department list
-                        </button>
-                      )}
-                    </label>
+                      <button
+                        type="button"
+                        onClick={fetchDepartments}
+                        disabled={
+                          saving || departmentLoading
+                        }
+                        className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#3670b0] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={
+                            departmentLoading
+                              ? "animate-spin"
+                              : ""
+                          }
+                        />
+
+                        Refresh department list
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 {/* Form Actions */}
                 <div className="flex flex-wrap justify-end gap-3 border-t border-[#edf0f4] pt-5">
+
+                  {/* Cancel */}
                   <button
                     type="button"
                     onClick={closeForm}
-                    className="rounded-lg border border-[#dce3ec] px-5 py-2.5 text-sm font-medium text-[#526276] hover:bg-[#f8fafc]"
+                    disabled={saving}
+                    className="rounded-lg border border-[#dce3ec] px-5 py-2.5 text-sm font-medium text-[#526276] transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Cancel
                   </button>
 
+                  {/* Save */}
                   <button
                     type="submit"
                     disabled={
@@ -790,9 +1098,19 @@ export default function StudentsPage() {
                       departmentLoading ||
                       departments.length === 0
                     }
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#3670b0] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#2d6098] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#3670b0] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#2d6098] disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <UserPlus size={16} />
+                    {saving ? (
+                      <Loader2
+                        size={16}
+                        className="animate-spin"
+                      />
+                    ) : editingStudent ? (
+                      <Pencil size={16} />
+                    ) : (
+                      <UserPlus size={16} />
+                    )}
+
                     {saving
                       ? "Saving..."
                       : editingStudent

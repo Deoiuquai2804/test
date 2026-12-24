@@ -1554,3 +1554,148 @@ a {
   color: #9aa6b5;
   font-size: 11px;
 }
+/* =========================================
+   UNIMANAGE RESPONSIVE LAYOUT
+   ========================================= */
+
+.unimanage-responsive .main-area {
+  min-width: 0;
+}
+
+.unimanage-responsive .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.unimanage-responsive .page-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.unimanage-responsive .topbar-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 12px;
+}
+
+.unimanage-responsive .profile-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 260px;
+}
+
+.unimanage-responsive .profile-avatar {
+  flex-shrink: 0;
+}
+
+.unimanage-responsive .profile-text {
+  min-width: 0;
+}
+
+.unimanage-responsive .profile-text span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unimanage-responsive .notification-wrapper,
+.unimanage-responsive .profile-menu-wrapper {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.unimanage-responsive .notification-dropdown,
+.unimanage-responsive .profile-dropdown {
+  max-width: calc(100vw - 32px);
+}
+
+.unimanage-responsive .dropdown-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.unimanage-responsive .profile-modal {
+  max-width: calc(100vw - 32px);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+/* =========================================
+   TABLET AND SMALL DESKTOP
+   ========================================= */
+
+@media (max-width: 1024px) {
+  .app-shell.unimanage-responsive {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .unimanage-responsive .sidebar {
+    width: 72px;
+    min-width: 72px;
+    padding: 16px 8px;
+  }
+
+  .unimanage-responsive .main-area {
+    margin-left: 0;
+    width: auto;
+    flex: 1;
+  }
+
+  .unimanage-responsive .sidebar .brand {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .unimanage-responsive .sidebar .brand > div:not(.brand-mark),
+  .unimanage-responsive .nav-section-label,
+  .unimanage-responsive .nav-item span {
+    display: none;
+  }
+
+  .unimanage-responsive .nav-item {
+    justify-content: center;
+    padding: 12px 0;
+  }
+
+  .unimanage-responsive .topbar {
+    padding-inline: 16px;
+  }
+}
+
+/* =========================================
+   SMALL SCREEN
+   ========================================= */
+
+@media (max-width: 600px) {
+  .unimanage-responsive .profile-text {
+    display: none;
+  }
+
+  .unimanage-responsive .topbar-actions {
+    gap: 8px;
+  }
+
+  .unimanage-responsive .page-heading h1 {
+    font-size: 18px;
+  }
+
+  .unimanage-responsive .breadcrumb {
+    display: none;
+  }
+
+  .unimanage-responsive .notification-dropdown,
+  .unimanage-responsive .profile-dropdown {
+    position: fixed;
+    top: 80px;
+    right: 8px;
+    left: auto;
+    max-width: calc(100vw - 16px);
+  }
+}

@@ -15,7 +15,6 @@ import {
   CalendarDays,
   ClipboardList,
   Settings,
-  Search,
   Bell,
   ChevronDown,
   UserRound,
@@ -61,10 +60,7 @@ type ActivityRecord = {
   CreatedAt: string;
 };
 
-export default function AppShell({
-  title,
-  children,
-}: AppShellProps) {
+export default function AppShell({ title, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -74,17 +70,33 @@ export default function AppShell({
 
   const [adminName, setAdminName] = useState("Admin User");
   const [adminEmail, setAdminEmail] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
-  const unreadCount = notifications.filter(
-    (item) => !item.read
-  ).length;
+  const unreadCount = notifications.filter((item) => !item.read).length;
 
-  // Check Supabase authentication
+  const initials =
+    adminName
+      .trim()
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "AD";
+
+  function getAvatarUrl(userId: string) {
+    const { data } = supabase.storage
+      .from("admin-avatars")
+      .getPublicUrl(`${userId}/avatar`);
+
+    return `${data.publicUrl}?v=${Date.now()}`;
+  }
+
+  // Authentication
   useEffect(() => {
     let mounted = true;
 
@@ -120,6 +132,7 @@ export default function AppShell({
       setAuthLoading(false);
 
       if (!session) {
+        setAvatarUrl(null);
         router.replace("/login");
       }
     });
@@ -130,8 +143,10 @@ export default function AppShell({
     };
   }, [router]);
 
-  // Load administrator profile from Supabase
+  // Load administrator profile and avatar
   useEffect(() => {
+    if (!isAuthenticated || !currentUserId) return;
+
     let mounted = true;
 
     async function loadAdminProfile() {
@@ -154,10 +169,11 @@ export default function AppShell({
 
       if (error) {
         console.error("Unable to load administrator profile:", error);
-        return;
+      } else {
+        setAdminName(profile?.AdminName || "Admin User");
       }
 
-      setAdminName(profile?.AdminName || "Admin User");
+      setAvatarUrl(getAvatarUrl(user.id));
     }
 
     loadAdminProfile();
@@ -166,10 +182,15 @@ export default function AppShell({
       const customEvent = event as CustomEvent<{
         adminName: string;
         adminEmail: string;
+        avatarUrl?: string | null;
       }>;
 
       setAdminName(customEvent.detail.adminName);
       setAdminEmail(customEvent.detail.adminEmail);
+
+      if (customEvent.detail.avatarUrl !== undefined) {
+        setAvatarUrl(customEvent.detail.avatarUrl);
+      }
     }
 
     window.addEventListener(
@@ -184,14 +205,13 @@ export default function AppShell({
         handleProfileUpdate
       );
     };
-  }, []);
+  }, [isAuthenticated, currentUserId]);
 
-  // Load real notifications from AdminActivity
+  // Notifications
   useEffect(() => {
     if (!isAuthenticated || !currentUserId) return;
 
     let mounted = true;
-
     const storageKey = `unimanage-read-notifications-${currentUserId}`;
 
     function getReadIds(): number[] {
@@ -228,11 +248,8 @@ export default function AppShell({
 
         let type: NotificationItem["type"] = "info";
 
-        if (action === "added") {
-          type = "success";
-        } else if (action === "deleted") {
-          type = "warning";
-        }
+        if (action === "added") type = "success";
+        else if (action === "deleted") type = "warning";
 
         return {
           id: item.ActivityID,
@@ -255,10 +272,7 @@ export default function AppShell({
 
     loadNotifications();
 
-    // Check for new activities every 15 seconds
-    const intervalId = window.setInterval(() => {
-      loadNotifications();
-    }, 15000);
+    const intervalId = window.setInterval(loadNotifications, 15000);
 
     return () => {
       mounted = false;
@@ -266,16 +280,6 @@ export default function AppShell({
     };
   }, [isAuthenticated, currentUserId]);
 
-  const initials =
-    adminName
-      .trim()
-      .split(/\s+/)
-      .map((part) => part[0])
-      .join("")
-      .slice(0, 2)
-      .toUpperCase() || "AD";
-
-  // Mark one notification as read
   function markAsRead(id: number) {
     setNotifications((previous) => {
       const updated = previous.map((item) =>
@@ -286,11 +290,12 @@ export default function AppShell({
         const storageKey = `unimanage-read-notifications-${currentUserId}`;
 
         try {
-          const readIds = updated
-            .filter((item) => item.read)
-            .map((item) => item.id);
-
-          localStorage.setItem(storageKey, JSON.stringify(readIds));
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify(
+              updated.filter((item) => item.read).map((item) => item.id)
+            )
+          );
         } catch (error) {
           console.error("Unable to save notification status:", error);
         }
@@ -300,13 +305,9 @@ export default function AppShell({
     });
   }
 
-  // Mark all notifications as read
   function markAllAsRead() {
     setNotifications((previous) => {
-      const updated = previous.map((item) => ({
-        ...item,
-        read: true,
-      }));
+      const updated = previous.map((item) => ({ ...item, read: true }));
 
       if (currentUserId) {
         const storageKey = `unimanage-read-notifications-${currentUserId}`;
@@ -325,7 +326,6 @@ export default function AppShell({
     });
   }
 
-  // Sign out
   async function handleSignOut() {
     const { error } = await supabase.auth.signOut();
 
@@ -348,27 +348,70 @@ export default function AppShell({
     );
   }
 
+  const avatarStyle = {
+    background: "#eaf2fb",
+    color: "#3670b0",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden" as const,
+    flexShrink: 0,
+  };
+
+  function Avatar({
+    size,
+    className,
+  }: {
+    size: number;
+    className?: string;
+  }) {
+    return (
+      <div
+        className={className}
+        style={{
+          ...avatarStyle,
+          width: size,
+          height: size,
+          borderRadius: "50%",
+          fontWeight: 700,
+          fontSize: size * 0.34,
+        }}
+      >
+        {avatarUrl ? (
+          <img
+            src={avatarUrl}
+            alt="Administrator avatar"
+            onError={() => setAvatarUrl(null)}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+            }}
+          />
+        ) : (
+          initials
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="app-shell">
+    <div className="app-shell unimanage-responsive">
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">U</div>
           <div>
             <div className="brand-name">UniManage</div>
-            <div className="brand-caption">
-              ACADEMIC ADMINISTRATION
-            </div>
+            <div className="brand-caption">ACADEMIC ADMINISTRATION</div>
           </div>
         </div>
 
         <div className="sidebar-divider" />
-
         <div className="nav-section-label">WORKSPACE</div>
 
         <nav className="navigation">
           {navigation.map((item) => {
             const Icon = item.icon;
-
             const active =
               item.href === "/"
                 ? pathname === "/"
@@ -378,6 +421,8 @@ export default function AppShell({
               <Link
                 key={item.label}
                 href={item.href}
+                title={item.label}
+                aria-label={item.label}
                 className={`nav-item ${active ? "active" : ""}`}
               >
                 <Icon size={17} strokeWidth={1.8} />
@@ -387,12 +432,12 @@ export default function AppShell({
           })}
         </nav>
 
-        <div className="nav-section-label system-label">
-          SYSTEM
-        </div>
+        <div className="nav-section-label system-label">SYSTEM</div>
 
         <Link
           href="/settings"
+          title="Settings"
+          aria-label="Settings"
           className={`nav-item settings-link ${
             pathname.startsWith("/settings") ? "active" : ""
           }`}
@@ -401,12 +446,32 @@ export default function AppShell({
           <span>Settings</span>
         </Link>
 
-        <div className="sidebar-bottom">
-          <div className="admin-avatar">{initials}</div>
-
-          <div className="admin-info">
-            <div className="admin-name">{adminName}</div>
-            <div className="admin-role">
+        {/* Administrator sidebar profile */}
+        <div
+          style={{
+            marginTop: "auto",
+            padding: "16px 12px",
+            borderTop: "1px solid rgba(255,255,255,0.12)",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            minWidth: 0,
+          }}
+        >
+          <Avatar size={34} />
+          <div style={{ minWidth: 0, color: "#fff" }}>
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {adminName}
+            </div>
+            <div style={{ fontSize: 10, opacity: 0.7, marginTop: 3 }}>
               Academic Administrator
             </div>
           </div>
@@ -416,22 +481,12 @@ export default function AppShell({
       <main className="main-area">
         <header className="topbar">
           <div className="page-heading">
-            <div className="breadcrumb">
-              Workspace / {title}
-            </div>
+            <div className="breadcrumb">Workspace / {title}</div>
             <h1>{title}</h1>
           </div>
 
           <div className="topbar-actions">
-            <label className="search-box">
-              <Search size={16} />
-              <input
-                type="search"
-                placeholder="Search records..."
-              />
-            </label>
-
-            {/* Notification button */}
+            {/* Notifications */}
             <div className="notification-wrapper">
               <button
                 className="icon-button"
@@ -460,7 +515,6 @@ export default function AppShell({
                           : "You're all caught up"}
                       </p>
                     </div>
-
                     <button
                       type="button"
                       className="notification-close"
@@ -507,23 +561,17 @@ export default function AppShell({
                             role="button"
                             tabIndex={0}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                markAsRead(item.id);
-                              }
+                              if (e.key === "Enter") markAsRead(item.id);
                             }}
                           >
-                            <div
-                              className={`notification-icon ${item.type}`}
-                            >
+                            <div className={`notification-icon ${item.type}`}>
                               <Icon size={17} />
                             </div>
-
                             <div className="notification-content">
                               <strong>{item.title}</strong>
                               <p>{item.message}</p>
                               <small>{item.time}</small>
                             </div>
-
                             {!item.read && (
                               <span className="unread-indicator" />
                             )}
@@ -540,31 +588,30 @@ export default function AppShell({
               )}
             </div>
 
+            {/* Account menu */}
             <div className="profile-menu-wrapper">
               <button
                 className="profile-button"
                 type="button"
+                aria-label={`Account menu: ${adminName}`}
                 onClick={() => {
                   setMenuOpen(!menuOpen);
                   setNotificationOpen(false);
                 }}
                 aria-expanded={menuOpen}
               >
-                <div className="profile-avatar">{initials}</div>
-
+                <Avatar size={34} />
                 <div className="profile-text">
                   <span>{adminName}</span>
                   <small>Administrator</small>
                 </div>
-
                 <ChevronDown size={15} />
               </button>
 
               {menuOpen && (
                 <div className="profile-dropdown">
                   <div className="dropdown-heading">
-                    <div className="profile-avatar">{initials}</div>
-
+                    <Avatar size={38} />
                     <div>
                       <strong>{adminName}</strong>
                       <small>{adminEmail}</small>
@@ -613,6 +660,7 @@ export default function AppShell({
         {children}
       </main>
 
+      {/* My Profile modal */}
       {profileOpen && (
         <div
           className="profile-modal-overlay"
@@ -627,7 +675,6 @@ export default function AppShell({
                 <h2>My Profile</h2>
                 <p>Administrator account information</p>
               </div>
-
               <button
                 type="button"
                 className="profile-modal-close"
@@ -639,12 +686,8 @@ export default function AppShell({
             </div>
 
             <div className="profile-modal-body">
-              <div className="profile-large-avatar">
-                {initials}
-              </div>
-
+              <Avatar size={88} className="profile-large-avatar" />
               <h3>{adminName}</h3>
-
               <span className="profile-role-badge">
                 Academic Administrator
               </span>
@@ -653,12 +696,10 @@ export default function AppShell({
                 <span>Full Name</span>
                 <strong>{adminName}</strong>
               </div>
-
               <div className="profile-detail">
                 <span>Email Address</span>
                 <strong>{adminEmail || "Not provided"}</strong>
               </div>
-
               <div className="profile-detail">
                 <span>Account Role</span>
                 <strong>Administrator</strong>
