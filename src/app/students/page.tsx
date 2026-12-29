@@ -265,6 +265,7 @@ export default function StudentsPage() {
     }
 
     const studentData = {
+      StdID: form.StdID.trim(),
       StdName: form.StdName.trim(),
       StdBirthDate: form.StdBirthDate || null,
       StdMajor: form.StdMajor.trim() || null,
@@ -293,12 +294,7 @@ export default function StudentsPage() {
         // Create new student
         const { error } = await supabase
           .from("Student")
-          .insert([
-            {
-              StdID: form.StdID.trim(),
-              ...studentData,
-            },
-          ]);
+          .insert([studentData]);
 
         submitError = error;
       }
@@ -314,11 +310,11 @@ export default function StudentsPage() {
       await logActivity({
         action: wasEditing ? "Updated" : "Added",
         entityType: "Student",
-        recordId: wasEditing
-          ? editingStudent!
-          : form.StdID.trim(),
+        recordId: form.StdID.trim(),
         description: wasEditing
-          ? `Updated student ${form.StdName.trim()}`
+          ? editingStudent !== form.StdID.trim()
+            ? `Updated student ${form.StdName.trim()} (ID: ${editingStudent} → ${form.StdID.trim()})`
+            : `Updated student ${form.StdName.trim()}`
           : `Added student ${form.StdName.trim()}`,
       });
 
@@ -873,9 +869,7 @@ export default function StudentsPage() {
 
                       <input
                         required
-                        disabled={
-                          Boolean(editingStudent) || saving
-                        }
+                        disabled={saving}
                         value={form.StdID}
                         onChange={(e) =>
                           updateForm(

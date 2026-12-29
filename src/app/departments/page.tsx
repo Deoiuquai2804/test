@@ -148,6 +148,7 @@ export default function DepartmentsPage() {
     }
 
     const departmentData = {
+      DepID: form.DepID.trim(),
       DepName: form.DepName.trim(),
       DepLocation: form.DepLocation.trim() || null,
     };
@@ -166,12 +167,7 @@ export default function DepartmentsPage() {
     } else {
       const { error } = await supabase
         .from("Department")
-        .insert([
-          {
-            DepID: form.DepID.trim(),
-            ...departmentData,
-          },
-        ]);
+        .insert([departmentData]);
 
       submitError = error;
     }
@@ -185,16 +181,16 @@ export default function DepartmentsPage() {
     // Save activity history
     const wasEditing = editingDepartment !== null;
 
-    const departmentId = wasEditing
-      ? editingDepartment!
-      : form.DepID.trim();
+    const departmentId = form.DepID.trim();
 
     await logActivity({
       action: wasEditing ? "Updated" : "Added",
       entityType: "Department",
       recordId: departmentId,
       description: wasEditing
-        ? `Updated department ${form.DepName.trim()}`
+        ? editingDepartment !== departmentId
+          ? `Updated department ${form.DepName.trim()} (ID: ${editingDepartment} → ${departmentId})`
+          : `Updated department ${form.DepName.trim()}`
         : `Added department ${form.DepName.trim()}`,
     });
 
@@ -667,9 +663,7 @@ export default function DepartmentsPage() {
 
                     <input
                       required
-                      disabled={
-                        editingDepartment !== null || saving
-                      }
+                      disabled={saving}
                       value={form.DepID}
                       onChange={(e) =>
                         updateForm("DepID", e.target.value)

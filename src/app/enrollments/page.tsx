@@ -284,9 +284,19 @@ export default function EnrollmentsPage() {
 
     const wasEditing = editingEnrollment !== null;
 
-    const activityRecordId = wasEditing
-      ? `${editingEnrollment.OfferNo} - ${editingEnrollment.StdID}`
-      : `${form.OfferNo} - ${form.StdID}`;
+    // Preserve the original composite primary key for locating the row.
+    const oldOfferNo = editingEnrollment?.OfferNo ?? "";
+    const oldStdID = editingEnrollment?.StdID ?? "";
+
+    // The new composite key is used for the updated record and activity log.
+    const newOfferNo = form.OfferNo;
+    const newStdID = form.StdID;
+
+    const activityRecordId = `${newOfferNo} - ${newStdID}`;
+
+    const keyChanged =
+      wasEditing &&
+      (oldOfferNo !== newOfferNo || oldStdID !== newStdID);
 
     setSaving(true);
 
@@ -294,13 +304,17 @@ export default function EnrollmentsPage() {
       const result = wasEditing
         ? await supabase
             .from("Enrollment")
-            .update({ EnrGrade: grade })
-            .eq("OfferNo", editingEnrollment!.OfferNo)
-            .eq("StdID", editingEnrollment!.StdID)
+            .update({
+              OfferNo: newOfferNo,
+              StdID: newStdID,
+              EnrGrade: grade,
+            })
+            .eq("OfferNo", oldOfferNo)
+            .eq("StdID", oldStdID)
         : await supabase.from("Enrollment").insert([
             {
-              OfferNo: form.OfferNo,
-              StdID: form.StdID,
+              OfferNo: newOfferNo,
+              StdID: newStdID,
               EnrGrade: grade,
             },
           ]);
@@ -315,13 +329,15 @@ export default function EnrollmentsPage() {
         entityType: "Enrollment",
         recordId: activityRecordId,
         description: wasEditing
-          ? `Updated enrollment grade for student ${editingEnrollment!.StdID} in offering ${editingEnrollment!.OfferNo}`
-          : `Enrolled student ${form.StdID} in offering ${form.OfferNo}`,
+          ? keyChanged
+            ? `Updated enrollment key from ${oldOfferNo} - ${oldStdID} to ${newOfferNo} - ${newStdID}`
+            : `Updated enrollment grade for student ${newStdID} in offering ${newOfferNo}`
+          : `Enrolled student ${newStdID} in offering ${newOfferNo}`,
       });
 
       setSuccessMessage(
         wasEditing
-          ? "Enrollment grade updated successfully."
+          ? "Enrollment updated successfully."
           : "Student enrolled successfully.",
       );
 
@@ -669,8 +685,8 @@ export default function EnrollmentsPage() {
                           <div className="flex items-center justify-center gap-2">
                             <button
                               onClick={() => openEditForm(enrollment)}
-                              title="Edit grade"
-                              aria-label={`Edit grade for ${enrollment.StdID} in ${enrollment.OfferNo}`}
+                              title="Edit enrollment"
+                              aria-label={`Edit enrollment for ${enrollment.StdID} in ${enrollment.OfferNo}`}
                               className="rounded-lg p-2 text-[#3670b0] transition hover:bg-blue-50"
                             >
                               <Pencil size={17} />
@@ -719,13 +735,13 @@ export default function EnrollmentsPage() {
               <div className="min-w-0">
                 <h2 className="text-lg font-bold text-[#1f2e40]">
                   {editingEnrollment
-                    ? "Edit Enrollment Grade"
+                    ? "Edit Enrollment"
                     : "Add Enrollment"}
                 </h2>
 
                 <p className="mt-1 text-sm text-[#6e7d91]">
                   {editingEnrollment
-                    ? "Update the student's grade."
+                    ? "Update the student, course offering or grade."
                     : "Register a student in a course offering."}
                 </p>
               </div>
@@ -757,7 +773,7 @@ export default function EnrollmentsPage() {
 
                 <select
                   required
-                  disabled={!!editingEnrollment || saving}
+                  disabled={saving}
                   value={form.StdID}
                   onChange={(event) =>
                     setForm({ ...form, StdID: event.target.value })
@@ -787,7 +803,7 @@ export default function EnrollmentsPage() {
 
                 <select
                   required
-                  disabled={!!editingEnrollment || saving}
+                  disabled={saving}
                   value={form.OfferNo}
                   onChange={(event) =>
                     setForm({ ...form, OfferNo: event.target.value })

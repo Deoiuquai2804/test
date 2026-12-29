@@ -246,9 +246,11 @@ export default function CoursesPage() {
     }
 
     const wasEditing = editingCourse !== null;
-    const courseId = wasEditing ? editingCourse! : courseNo;
+    const oldCourseId = editingCourse;
+    const courseId = courseNo;
 
     const courseData = {
+      CrsNo: courseNo,
       CrsTitle: courseTitle,
       CrsCredit: credits,
       DepID: selectedDepartment.DepID,
@@ -264,19 +266,14 @@ export default function CoursesPage() {
         const { error } = await supabase
           .from("Course")
           .update(courseData)
-          .eq("CrsNo", editingCourse!);
+          .eq("CrsNo", oldCourseId!);
 
         submitError = error;
       } else {
         // Create new course
         const { error } = await supabase
           .from("Course")
-          .insert([
-            {
-              CrsNo: courseNo,
-              ...courseData,
-            },
-          ]);
+          .insert([courseData]);
 
         submitError = error;
       }
@@ -292,7 +289,9 @@ export default function CoursesPage() {
         entityType: "Course",
         recordId: courseId,
         description: wasEditing
-          ? `Updated course ${courseTitle} (${courseId})`
+          ? oldCourseId !== courseId
+            ? `Updated course ${courseTitle} (ID: ${oldCourseId} → ${courseId})`
+            : `Updated course ${courseTitle} (${courseId})`
           : `Added course ${courseTitle} (${courseId})`,
       });
 
@@ -808,7 +807,7 @@ export default function CoursesPage() {
                   <input
                     required
                     value={form.CrsNo}
-                    disabled={Boolean(editingCourse) || saving}
+                    disabled={saving}
                     onChange={(event) =>
                       updateForm("CrsNo", event.target.value)
                     }

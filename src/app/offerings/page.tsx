@@ -216,6 +216,7 @@ export default function OfferingsPage() {
     }
 
     const offeringData = {
+      OfferNo: offerNo,
       CrsNo: form.CrsNo,
       OffSemester: form.OffSemester.trim(),
       OffYear: year,
@@ -225,8 +226,8 @@ export default function OfferingsPage() {
       LecID: form.LecID,
     };
 
-    const wasEditing = Boolean(editingOffering);
-    const activityId = wasEditing ? editingOffering! : offerNo;
+    const wasEditing = editingOffering !== null;
+    const oldOfferNo = editingOffering;
 
     setSaving(true);
 
@@ -234,13 +235,8 @@ export default function OfferingsPage() {
       ? await supabase
           .from("Offering")
           .update(offeringData)
-          .eq("OfferNo", editingOffering!)
-      : await supabase.from("Offering").insert([
-          {
-            OfferNo: offerNo,
-            ...offeringData,
-          },
-        ]);
+          .eq("OfferNo", oldOfferNo!)
+      : await supabase.from("Offering").insert([offeringData]);
 
     setSaving(false);
 
@@ -252,10 +248,12 @@ export default function OfferingsPage() {
     await logActivity({
       action: wasEditing ? "Updated" : "Added",
       entityType: "Offering",
-      recordId: activityId,
+      recordId: offerNo,
       description: wasEditing
-        ? `Updated offering ${activityId}`
-        : `Added offering ${activityId}`,
+        ? oldOfferNo !== offerNo
+          ? `Updated offering ID from ${oldOfferNo} to ${offerNo}`
+          : `Updated offering ${offerNo}`
+        : `Added offering ${offerNo}`,
     });
 
     setSuccessMessage(
@@ -541,7 +539,7 @@ export default function OfferingsPage() {
                 <input
                   required
                   value={form.OfferNo}
-                  disabled={!!editingOffering}
+                  disabled={saving}
                   onChange={(event) =>
                     setForm({ ...form, OfferNo: event.target.value })
                   }
@@ -557,10 +555,11 @@ export default function OfferingsPage() {
                 <select
                   required
                   value={form.CrsNo}
+                  disabled={saving}
                   onChange={(event) =>
                     setForm({ ...form, CrsNo: event.target.value })
                   }
-                  className="w-full rounded-lg border border-[#e3e8f0] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                  className="w-full rounded-lg border border-[#e3e8f0] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] disabled:bg-gray-100"
                 >
                   <option value="">Select course</option>
                   {courses.map((course) => (
@@ -613,10 +612,11 @@ export default function OfferingsPage() {
                 <select
                   required
                   value={form.LecID}
+                  disabled={saving}
                   onChange={(event) =>
                     setForm({ ...form, LecID: event.target.value })
                   }
-                  className="w-full rounded-lg border border-[#e3e8f0] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0]"
+                  className="w-full rounded-lg border border-[#e3e8f0] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] disabled:bg-gray-100"
                 >
                   <option value="">Select lecturer</option>
                   {lecturers.map((lecturer) => (
