@@ -52,32 +52,65 @@ const emptyForm = {
   DepID: "",
 };
 
-// Parse CSV, including quoted values and commas inside quotes
+// CSV parser: supports comma, semicolon, tab and quoted values.
 function parseCSV(text: string): string[][] {
+  const csv = text.replace(/^\uFEFF/, "");
+
+  if (!csv.trim()) {
+    throw new Error("The CSV file is empty.");
+  }
+
+  // Detect delimiter from the first line.
+  let delimiter = ",";
+  let quote = false;
+  let comma = 0;
+  let semicolon = 0;
+  let tab = 0;
+
+  const firstLine = csv.split(/\r?\n/)[0] ?? "";
+
+  for (let i = 0; i < firstLine.length; i++) {
+    const char = firstLine[i];
+
+    if (char === '"' && firstLine[i + 1] === '"' && quote) {
+      i++;
+    } else if (char === '"') {
+      quote = !quote;
+    } else if (!quote) {
+      if (char === ",") comma++;
+      if (char === ";") semicolon++;
+      if (char === "\t") tab++;
+    }
+  }
+
+  if (semicolon > comma && semicolon >= tab) {
+    delimiter = ";";
+  } else if (tab > comma && tab > semicolon) {
+    delimiter = "\t";
+  }
+
   const rows: string[][] = [];
   let row: string[] = [];
   let value = "";
   let insideQuotes = false;
 
-  const csv = text.replace(/^\uFEFF/, "");
-
   for (let i = 0; i < csv.length; i++) {
     const char = csv[i];
-    const nextChar = csv[i + 1];
+    const next = csv[i + 1];
 
-    if (char === '"' && insideQuotes && nextChar === '"') {
+    if (char === '"' && insideQuotes && next === '"') {
       value += '"';
       i++;
     } else if (char === '"') {
       insideQuotes = !insideQuotes;
-    } else if (char === "," && !insideQuotes) {
+    } else if (char === delimiter && !insideQuotes) {
       row.push(value.trim());
       value = "";
     } else if (
       (char === "\n" || char === "\r") &&
       !insideQuotes
     ) {
-      if (char === "\r" && nextChar === "\n") {
+      if (char === "\r" && next === "\n") {
         i++;
       }
 
@@ -94,14 +127,14 @@ function parseCSV(text: string): string[][] {
     }
   }
 
+  if (insideQuotes) {
+    throw new Error("Invalid CSV: unclosed quotation mark.");
+  }
+
   row.push(value.trim());
 
   if (row.some((cell) => cell !== "")) {
     rows.push(row);
-  }
-
-  if (insideQuotes) {
-    throw new Error("Invalid CSV: unclosed quotation mark.");
   }
 
   return rows;
@@ -126,11 +159,12 @@ export default function StudentsPage() {
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
-  // CSV Import
+  // CSV Import states
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
 
-  // Fetch students
+  // Fetch all students, including records beyond the 1000-row limit.
   async function fetchStudents() {
     setLoading(true);
     setError("");
@@ -149,98 +183,101 @@ export default function StudentsPage() {
           .order("StdID", { ascending: true })
           .range(from, from + pageSize - 1);
 
-        if (error) {
-          throw error;
-        }
+        if (error) throw error;
 
         const records = (data ?? []) as Student[];
-
         allStudents.push(...records);
 
-        if (records.length < pageSize) {
-          break;
-        }
+        if (records.length < pageSize) break;
 
         from += pageSize;
       }
 
       setStudents(allStudents);
     } catch (err) {
+      console.error("Fetch students error:", err);
       setStudents([]);
 
       setError(
         err instanceof Error
           ? err.message
-          : (err as { message?: string })?.message ||
-              "Unable to load student records."
+          : "Unable to load student records."
       );
     } finally {
       setLoading(false);
     }
   }
 
-  // Fetch departments
+  // Fetch departments for the form and CSV validation.
   async function fetchDepartments() {
     setDepartmentLoading(true);
     setDepartmentError("");
 
-    const { data, error } = await supabase
-      .from("Department")
-      .select("DepID, DepName")
-      .order("DepName", { ascending: true });
+    try {
+      const { data, error } = await supabase
+        .from("Department")
+        .select("DepID, DepName")
+        .order("DepName", { ascending: true });
 
-    if (error) {
-      setDepartments([]);
-      setDepartmentError(error.message);
-    } else {
+      if (error) throw error;
+
       setDepartments((data ?? []) as Department[]);
 
       if (!data || data.length === 0) {
         setDepartmentError("No departments found.");
       }
-    }
+    } catch (err) {
+      console.error("Fetch departments error:", err);
+      setDepartments([]);
 
-    setDepartmentLoading(false);
+      setDepartmentError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load departments."
+      );
+    } finally {
+      setDepartmentLoading(false);
+    }
   }
 
-  // Initial data loading
   useEffect(() => {
     fetchStudents();
     fetchDepartments();
   }, []);
 
-  // Refresh data
   async function refreshData() {
-    await Promise.all([
-      fetchStudents(),
-      fetchDepartments(),
-    ]);
+    await Promise.all([fetchStudents(), fetchDepartments()]);
   }
 
-  // Import students from CSV
+  // CSV IMPORT
   async function handleCSVImport(
     event: ChangeEvent<HTMLInputElement>
   ) {
     const file = event.target.files?.[0];
 
+    // Reset input so the same file can be selected again.
     event.target.value = "";
 
     if (!file) return;
 
     setSuccessMessage("");
-    setError("");
+    setImportError("");
 
     if (!file.name.toLowerCase().endsWith(".csv")) {
-      setError("Please select a valid CSV file.");
+      setImportError("Please select a valid .csv file.");
       return;
     }
 
     if (departments.length === 0) {
-      setError("No departments available. Please refresh first.");
+      setImportError(
+        "No departments available. Please refresh the department list."
+      );
       return;
     }
 
     setImporting(true);
+
+    let insertedCount = 0;
 
     try {
       const text = await file.text();
@@ -248,7 +285,7 @@ export default function StudentsPage() {
 
       if (rows.length < 2) {
         throw new Error(
-          "The CSV file does not contain any student records."
+          "The CSV file must contain a header and at least one student record."
         );
       }
 
@@ -261,7 +298,7 @@ export default function StudentsPage() {
       for (const header of requiredHeaders) {
         if (!headers.includes(header)) {
           throw new Error(
-            `Missing required CSV column: ${header}`
+            `Missing required CSV column: ${header}. Please check the header row.`
           );
         }
       }
@@ -286,37 +323,36 @@ export default function StudentsPage() {
         );
       }
 
-      const columnIndex = (name: string) =>
-        headers.indexOf(name);
+      if (new Set(headers).size !== headers.length) {
+        throw new Error("The CSV contains duplicate column headers.");
+      }
+
+      const getValue = (row: string[], column: string) => {
+        const index = headers.indexOf(column);
+        return index === -1 ? "" : (row[index] ?? "").trim();
+      };
 
       const importedStudents: Student[] = [];
       const seenIDs = new Set<string>();
 
+      // Validate every row before inserting anything.
       for (let i = 1; i < rows.length; i++) {
         const currentRow = rows[i];
         const lineNumber = i + 1;
 
         if (currentRow.length !== headers.length) {
           throw new Error(
-            `CSV row ${lineNumber}: Incorrect number of columns.`
+            `CSV row ${lineNumber}: Expected ${headers.length} columns but found ${currentRow.length}.`
           );
         }
 
-        const getValue = (column: string) => {
-          const index = columnIndex(column);
-
-          return index === -1
-            ? ""
-            : (currentRow[index] ?? "").trim();
-        };
-
-        const StdID = getValue("StdID");
-        const StdName = getValue("StdName");
-        const DepID = getValue("DepID");
-        const birthDate = getValue("StdBirthDate");
-        const major = getValue("StdMajor");
-        const studentClass = getValue("StdClass");
-        const gpaValue = getValue("StdGPA");
+        const StdID = getValue(currentRow, "StdID");
+        const StdName = getValue(currentRow, "StdName");
+        const DepID = getValue(currentRow, "DepID");
+        const birthDate = getValue(currentRow, "StdBirthDate");
+        const major = getValue(currentRow, "StdMajor");
+        const studentClass = getValue(currentRow, "StdClass");
+        const gpaValue = getValue(currentRow, "StdGPA");
 
         if (!StdID || !StdName || !DepID) {
           throw new Error(
@@ -326,20 +362,19 @@ export default function StudentsPage() {
 
         if (seenIDs.has(StdID)) {
           throw new Error(
-            `CSV row ${lineNumber}: Duplicate Student ID ${StdID} in the file.`
+            `CSV row ${lineNumber}: Duplicate Student ID ${StdID} in the CSV file.`
           );
         }
 
         seenIDs.add(StdID);
 
         const selectedDepartment = departments.find(
-          (department) =>
-            String(department.DepID) === DepID
+          (department) => String(department.DepID) === DepID
         );
 
         if (!selectedDepartment) {
           throw new Error(
-            `CSV row ${lineNumber}: Department ID ${DepID} does not exist.`
+            `CSV row ${lineNumber}: Department ID ${DepID} does not exist in the Department table.`
           );
         }
 
@@ -348,13 +383,9 @@ export default function StudentsPage() {
         if (gpaValue !== "") {
           gpa = Number(gpaValue);
 
-          if (
-            !Number.isFinite(gpa) ||
-            gpa < 0 ||
-            gpa > 4
-          ) {
+          if (!Number.isFinite(gpa) || gpa < 0 || gpa > 4) {
             throw new Error(
-              `CSV row ${lineNumber}: GPA must be between 0 and 4.`
+              `CSV row ${lineNumber}: GPA must be a number between 0 and 4.`
             );
           }
         }
@@ -368,7 +399,7 @@ export default function StudentsPage() {
             date.toISOString().slice(0, 10) !== birthDate
           ) {
             throw new Error(
-              `CSV row ${lineNumber}: Date of Birth must use a valid YYYY-MM-DD date.`
+              `CSV row ${lineNumber}: Date of Birth must use YYYY-MM-DD format.`
             );
           }
         }
@@ -388,7 +419,32 @@ export default function StudentsPage() {
         throw new Error("No valid student records found.");
       }
 
-      // Insert records in batches of 500
+      // Check whether any Student IDs already exist.
+      const ids = importedStudents.map((student) => student.StdID);
+
+      const { data: existingStudents, error: checkError } =
+        await supabase
+          .from("Student")
+          .select("StdID")
+          .in("StdID", ids);
+
+      if (checkError) {
+        throw new Error(
+          `Unable to check existing Student IDs: ${checkError.message}`
+        );
+      }
+
+      if (existingStudents && existingStudents.length > 0) {
+        const duplicateIDs = existingStudents
+          .map((student) => student.StdID)
+          .join(", ");
+
+        throw new Error(
+          `These Student IDs already exist in the database: ${duplicateIDs}. Please use new IDs.`
+        );
+      }
+
+      // Insert records in batches of 500.
       const batchSize = 500;
 
       for (
@@ -396,10 +452,7 @@ export default function StudentsPage() {
         i < importedStudents.length;
         i += batchSize
       ) {
-        const batch = importedStudents.slice(
-          i,
-          i + batchSize
-        );
+        const batch = importedStudents.slice(i, i + batchSize);
 
         const { error: insertError } = await supabase
           .from("Student")
@@ -407,38 +460,51 @@ export default function StudentsPage() {
 
         if (insertError) {
           throw new Error(
-            `Import failed at batch ${Math.floor(i / batchSize) + 1}: ${insertError.message}`
+            `Supabase INSERT failed at batch ${Math.floor(i / batchSize) + 1}: ${insertError.message}`
           );
         }
+
+        insertedCount += batch.length;
       }
 
-      await logActivity({
-        action: "Imported",
-        entityType: "Student",
-        recordId: "CSV Import",
-        description: `Imported ${importedStudents.length} students from ${file.name}`,
-      });
+      // Log activity. A logging failure should not undo successful imports.
+      try {
+        await logActivity({
+          action: "Added",
+          entityType: "Student",
+          recordId: "CSV Import",
+          description: `Imported ${insertedCount} students from ${file.name}`,
+        });
+      } catch (activityError) {
+        console.error("Activity logging error:", activityError);
+      }
 
       setSuccessMessage(
-        `Successfully imported ${importedStudents.length.toLocaleString()} students from ${file.name}.`
+        `Successfully imported ${insertedCount.toLocaleString()} students from ${file.name}.`
       );
 
       await fetchStudents();
     } catch (err) {
-      setError(
+      console.error("CSV import error:", err);
+
+      const message =
         err instanceof Error
           ? err.message
-          : "Unable to import CSV file."
+          : "Unable to import CSV file.";
+
+      setImportError(
+        insertedCount > 0
+          ? `${message} ${insertedCount} records were already inserted.`
+          : message
       );
 
-      // Reload in case an earlier batch was already inserted
       await fetchStudents();
     } finally {
       setImporting(false);
     }
   }
 
-  // Search students
+  // Search students.
   const filteredStudents = useMemo(() => {
     const keyword = search.trim().toLowerCase();
 
@@ -459,7 +525,6 @@ export default function StudentsPage() {
     );
   }, [students, search]);
 
-  // Update form fields
   function updateForm(
     field: keyof typeof emptyForm,
     value: string
@@ -470,7 +535,6 @@ export default function StudentsPage() {
     }));
   }
 
-  // Open Add Student form
   function openAddForm() {
     setEditingStudent(null);
     setForm(emptyForm);
@@ -479,7 +543,6 @@ export default function StudentsPage() {
     setShowForm(true);
   }
 
-  // Open Edit Student form
   function openEditForm(student: Student) {
     setEditingStudent(student.StdID);
 
@@ -498,7 +561,6 @@ export default function StudentsPage() {
     setShowForm(true);
   }
 
-  // Close form
   function closeForm() {
     setShowForm(false);
     setEditingStudent(null);
@@ -506,7 +568,7 @@ export default function StudentsPage() {
     setFormError("");
   }
 
-  // Create or Update Student
+  // Create or update student.
   async function handleSubmitStudent(
     event: FormEvent<HTMLFormElement>
   ) {
@@ -518,9 +580,7 @@ export default function StudentsPage() {
     setSuccessMessage("");
 
     if (!form.StdID.trim() || !form.StdName.trim()) {
-      setFormError(
-        "Student ID and Full Name are required."
-      );
+      setFormError("Student ID and Full Name are required.");
       return;
     }
 
@@ -533,22 +593,17 @@ export default function StudentsPage() {
       const gpa = Number(form.StdGPA);
 
       if (!Number.isFinite(gpa) || gpa < 0 || gpa > 4) {
-        setFormError(
-          "GPA must be a valid number between 0 and 4."
-        );
+        setFormError("GPA must be between 0 and 4.");
         return;
       }
     }
 
     const selectedDepartment = departments.find(
-      (department) =>
-        String(department.DepID) === form.DepID
+      (department) => String(department.DepID) === form.DepID
     );
 
     if (!selectedDepartment) {
-      setFormError(
-        "The selected Department is invalid. Please refresh the department list."
-      );
+      setFormError("The selected Department is invalid.");
       return;
     }
 
@@ -559,9 +614,7 @@ export default function StudentsPage() {
       StdMajor: form.StdMajor.trim() || null,
       StdClass: form.StdClass.trim() || null,
       StdGPA:
-        form.StdGPA === ""
-          ? null
-          : Number(form.StdGPA),
+        form.StdGPA === "" ? null : Number(form.StdGPA),
       DepID: selectedDepartment.DepID,
     };
 
@@ -597,9 +650,7 @@ export default function StudentsPage() {
         entityType: "Student",
         recordId: form.StdID.trim(),
         description: wasEditing
-          ? editingStudent !== form.StdID.trim()
-            ? `Updated student ${form.StdName.trim()} (ID: ${editingStudent} → ${form.StdID.trim()})`
-            : `Updated student ${form.StdName.trim()}`
+          ? `Updated student ${form.StdName.trim()}`
           : `Added student ${form.StdName.trim()}`,
       });
 
@@ -623,7 +674,7 @@ export default function StudentsPage() {
     }
   }
 
-  // Delete Student
+  // Delete student.
   async function handleDeleteStudent(studentId: string) {
     const confirmed = window.confirm(
       `Are you sure you want to delete student ${studentId}?`
@@ -639,9 +690,7 @@ export default function StudentsPage() {
       .eq("StdID", studentId);
 
     if (error) {
-      window.alert(
-        `Unable to delete student: ${error.message}`
-      );
+      window.alert(`Unable to delete student: ${error.message}`);
       return;
     }
 
@@ -668,7 +717,6 @@ export default function StudentsPage() {
               <h2 className="text-xl font-semibold text-[#1f2e40] sm:text-2xl">
                 Student Management
               </h2>
-
               <p className="mt-1 text-sm text-[#6e7d91]">
                 View and manage student academic records.
               </p>
@@ -706,10 +754,32 @@ export default function StudentsPage() {
             </div>
           )}
 
+          {/* CSV Import Error */}
+          {importError && (
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+            >
+              <AlertCircle size={18} className="mt-0.5 shrink-0" />
+
+              <div className="min-w-0 flex-1 break-words">
+                <p className="font-semibold">CSV Import Failed</p>
+                <p className="mt-1">{importError}</p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setImportError("")}
+                className="shrink-0 rounded-md p-1 hover:bg-red-100"
+                aria-label="Dismiss import error"
+              >
+                <X size={17} />
+              </button>
+            </div>
+          )}
+
           {/* Statistics */}
           <section className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-
-            {/* Total Students */}
             <div className="min-w-0 rounded-xl border border-[#e3e8f0] bg-white p-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
@@ -732,7 +802,6 @@ export default function StudentsPage() {
               </div>
             </div>
 
-            {/* Matching Records */}
             <div className="min-w-0 rounded-xl border border-[#e3e8f0] bg-white p-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
@@ -759,13 +828,12 @@ export default function StudentsPage() {
           {/* Student Table */}
           <section className="w-full min-w-0 overflow-hidden rounded-xl border border-[#e3e8f0] bg-white">
 
-            {/* Table Toolbar */}
+            {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e3e8f0] p-4 sm:p-5">
               <div className="min-w-0">
                 <h3 className="font-semibold text-[#1f2e40]">
                   Student Records
                 </h3>
-
                 <p className="mt-1 text-sm text-[#6e7d91]">
                   Browse and manage student information.
                 </p>
@@ -802,7 +870,10 @@ export default function StudentsPage() {
                 {/* Import CSV */}
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    setImportError("");
+                    fileInputRef.current?.click();
+                  }}
                   disabled={importing || loading || departmentLoading}
                   title="Import students from CSV"
                   className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-[#dce3ec] bg-white px-3 text-sm font-medium text-[#526276] transition-colors hover:border-[#3670b0] hover:bg-[#edf4fc] hover:text-[#3670b0] disabled:cursor-not-allowed disabled:opacity-50"
@@ -830,34 +901,30 @@ export default function StudentsPage() {
                   <RefreshCw
                     size={17}
                     className={
-                      loading || departmentLoading
-                        ? "animate-spin"
-                        : ""
+                      loading || departmentLoading ? "animate-spin" : ""
                     }
                   />
                 </button>
               </div>
             </div>
 
-            {/* Error Message */}
+            {/* Student Loading Error */}
             {error && (
               <div
                 role="alert"
                 className="m-4 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 sm:m-5"
               >
                 <AlertCircle size={18} className="mt-0.5 shrink-0" />
-
                 <div className="min-w-0 break-words">
                   <p className="font-semibold">
-                    Unable to load or import student records
+                    Unable to load student records
                   </p>
-
                   <p className="mt-1">{error}</p>
                 </div>
               </div>
             )}
 
-            {/* Scrollable Table */}
+            {/* Table */}
             <div
               className="w-full min-w-0 max-w-full overflow-x-auto"
               tabIndex={0}
@@ -870,31 +937,24 @@ export default function StudentsPage() {
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Student ID
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Full Name
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Date of Birth
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Major
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Class
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       GPA
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 font-semibold">
                       Department ID
                     </th>
-
                     <th className="whitespace-nowrap px-5 py-4 text-center font-semibold">
                       Actions
                     </th>
@@ -902,41 +962,29 @@ export default function StudentsPage() {
                 </thead>
 
                 <tbody className="divide-y divide-[#edf0f4]">
-
-                  {/* Loading State */}
                   {loading ? (
                     <tr>
                       <td colSpan={8} className="px-5 py-16">
-                        <div
-                          role="status"
-                          className="flex flex-col items-center justify-center gap-3 text-[#6e7d91]"
-                        >
+                        <div className="flex flex-col items-center justify-center gap-3 text-[#6e7d91]">
                           <Loader2
                             size={28}
                             className="animate-spin text-[#3670b0]"
                           />
-
                           <p className="text-sm font-medium">
                             Loading student records...
                           </p>
-
-                          <p className="text-xs">
-                            Please wait a moment.
-                          </p>
+                          <p className="text-xs">Please wait a moment.</p>
                         </div>
                       </td>
                     </tr>
-
                   ) : error ? (
                     <tr>
                       <td colSpan={8} className="px-5 py-14">
                         <div className="flex flex-col items-center justify-center gap-3 text-[#6e7d91]">
                           <AlertCircle size={28} className="text-red-400" />
-
                           <p className="text-sm">
                             Unable to display student records.
                           </p>
-
                           <button
                             type="button"
                             onClick={refreshData}
@@ -947,7 +995,6 @@ export default function StudentsPage() {
                         </div>
                       </td>
                     </tr>
-
                   ) : filteredStudents.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="px-5 py-16">
@@ -984,7 +1031,6 @@ export default function StudentsPage() {
                         </div>
                       </td>
                     </tr>
-
                   ) : (
                     filteredStudents.map((student) => (
                       <tr
@@ -994,39 +1040,28 @@ export default function StudentsPage() {
                         <td className="whitespace-nowrap px-5 py-4 font-medium text-[#3670b0]">
                           {student.StdID}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4 font-medium text-[#1f2e40]">
                           {student.StdName}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdBirthDate
-                            ? new Date(
-                                student.StdBirthDate
-                              ).toLocaleDateString("en-GB")
+                            ? new Date(student.StdBirthDate).toLocaleDateString("en-GB")
                             : "—"}
                         </td>
-
                         <td className="px-5 py-4 text-[#526276]">
                           {student.StdMajor || "—"}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdClass || "—"}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.StdGPA ?? "—"}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4 text-[#526276]">
                           {student.DepID ?? "—"}
                         </td>
-
                         <td className="whitespace-nowrap px-5 py-4">
                           <div className="flex items-center justify-center gap-2">
-
-                            {/* Edit */}
                             <button
                               type="button"
                               onClick={() => openEditForm(student)}
@@ -1037,12 +1072,9 @@ export default function StudentsPage() {
                               <Pencil size={17} />
                             </button>
 
-                            {/* Delete */}
                             <button
                               type="button"
-                              onClick={() =>
-                                handleDeleteStudent(student.StdID)
-                              }
+                              onClick={() => handleDeleteStudent(student.StdID)}
                               className="rounded-lg p-2 text-red-500 transition-colors hover:bg-red-50"
                               aria-label="Delete student"
                               title="Delete student"
@@ -1084,7 +1116,6 @@ export default function StudentsPage() {
               aria-labelledby="student-modal-title"
               className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-xl"
             >
-
               {/* Modal Header */}
               <div className="flex items-start justify-between gap-4 border-b border-[#e3e8f0] px-4 py-5 sm:px-6">
                 <div className="min-w-0">
@@ -1092,11 +1123,8 @@ export default function StudentsPage() {
                     id="student-modal-title"
                     className="text-lg font-semibold text-[#1f2e40]"
                   >
-                    {editingStudent
-                      ? "Edit Student"
-                      : "Add New Student"}
+                    {editingStudent ? "Edit Student" : "Add New Student"}
                   </h3>
-
                   <p className="mt-1 text-sm text-[#6e7d91]">
                     {editingStudent
                       ? "Update the student's academic information."
@@ -1120,18 +1148,13 @@ export default function StudentsPage() {
                 onSubmit={handleSubmitStudent}
                 className="space-y-5 p-4 sm:p-6"
               >
-
-                {/* Form Error */}
                 {formError && (
                   <div
                     role="alert"
                     className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
                   >
                     <AlertCircle size={17} className="mt-0.5 shrink-0" />
-
-                    <span className="min-w-0 break-words">
-                      {formError}
-                    </span>
+                    <span className="min-w-0 break-words">{formError}</span>
                   </div>
                 )}
 
@@ -1142,72 +1165,55 @@ export default function StudentsPage() {
                   </h4>
 
                   <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-
-                    {/* Student ID */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Student ID *
                       </span>
-
                       <input
                         required
-                        disabled={saving}
+                        disabled={saving || Boolean(editingStudent)}
                         value={form.StdID}
-                        onChange={(e) =>
-                          updateForm("StdID", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdID", e.target.value)}
                         placeholder="Enter student ID"
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    {/* Full Name */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Full Name *
                       </span>
-
                       <input
                         required
                         disabled={saving}
                         value={form.StdName}
-                        onChange={(e) =>
-                          updateForm("StdName", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdName", e.target.value)}
                         placeholder="Enter full name"
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    {/* Date of Birth */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Date of Birth
                       </span>
-
                       <input
                         type="date"
                         disabled={saving}
                         value={form.StdBirthDate}
-                        onChange={(e) =>
-                          updateForm("StdBirthDate", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdBirthDate", e.target.value)}
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    {/* Major */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Major
                       </span>
-
                       <input
                         disabled={saving}
                         value={form.StdMajor}
-                        onChange={(e) =>
-                          updateForm("StdMajor", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdMajor", e.target.value)}
                         placeholder="Enter major"
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
@@ -1222,30 +1228,23 @@ export default function StudentsPage() {
                   </h4>
 
                   <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-
-                    {/* Class */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         Class
                       </span>
-
                       <input
                         disabled={saving}
                         value={form.StdClass}
-                        onChange={(e) =>
-                          updateForm("StdClass", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdClass", e.target.value)}
                         placeholder="Enter class"
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    {/* GPA */}
                     <label className="block min-w-0 space-y-1.5">
                       <span className="text-sm font-medium text-[#34465c]">
                         GPA
                       </span>
-
                       <input
                         type="number"
                         min="0"
@@ -1253,15 +1252,12 @@ export default function StudentsPage() {
                         step="0.01"
                         disabled={saving}
                         value={form.StdGPA}
-                        onChange={(e) =>
-                          updateForm("StdGPA", e.target.value)
-                        }
+                        onChange={(e) => updateForm("StdGPA", e.target.value)}
                         placeholder="0.00 – 4.00"
                         className="w-full min-w-0 rounded-lg border border-[#dce3ec] px-3 py-2.5 text-sm outline-none focus:border-[#3670b0] focus:ring-2 focus:ring-[#3670b0]/10 disabled:cursor-not-allowed disabled:bg-[#f1f4f8]"
                       />
                     </label>
 
-                    {/* Department */}
                     <div className="min-w-0 space-y-1.5 sm:col-span-2">
                       <label
                         htmlFor="student-department"
@@ -1274,9 +1270,7 @@ export default function StudentsPage() {
                         id="student-department"
                         required
                         value={form.DepID}
-                        onChange={(e) =>
-                          updateForm("DepID", e.target.value)
-                        }
+                        onChange={(e) => updateForm("DepID", e.target.value)}
                         disabled={
                           saving ||
                           departmentLoading ||
@@ -1316,11 +1310,8 @@ export default function StudentsPage() {
                       >
                         <RefreshCw
                           size={12}
-                          className={
-                            departmentLoading ? "animate-spin" : ""
-                          }
+                          className={departmentLoading ? "animate-spin" : ""}
                         />
-
                         Refresh department list
                       </button>
                     </div>
@@ -1329,8 +1320,6 @@ export default function StudentsPage() {
 
                 {/* Form Actions */}
                 <div className="flex flex-wrap justify-end gap-3 border-t border-[#edf0f4] pt-5">
-
-                  {/* Cancel */}
                   <button
                     type="button"
                     onClick={closeForm}
@@ -1340,7 +1329,6 @@ export default function StudentsPage() {
                     Cancel
                   </button>
 
-                  {/* Save */}
                   <button
                     type="submit"
                     disabled={
