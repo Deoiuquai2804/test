@@ -1,7 +1,7 @@
 
 import { supabase } from "@/lib/supabase";
 
-type ActivityAction = "Added" | "Updated" | "Deleted";
+export type ActivityAction = "Added" | "Updated" | "Deleted" | "Imported";
 
 type LogActivityParams = {
   action: ActivityAction;
